@@ -251,14 +251,9 @@ cuda_fail:
     CUDA_CHECK(f, p->cu->cuCtxPopCurrent(&dummy));
 fail:
     MP_ERR(f, "VSR: frame processing failed.\n");
+    release_pipeline(f);
     mp_frame_unref(&frame);
     mp_filter_internal_mark_failed(f);
-}
-
-static void reset(struct mp_filter *f)
-{
-    // NvVFX may carry temporal history; seeking starts a fresh effect.
-    release_pipeline(f);
 }
 
 static void destroy(struct mp_filter *f)
@@ -273,7 +268,7 @@ static const struct mp_filter_info filter = {
     .name = "vsr",
     .priv_size = sizeof(struct priv),
     .process = process,
-    .reset = reset,
+    // No reset callback: process() finishes GPU work and mpv clears the pins.
     .destroy = destroy,
 };
 
