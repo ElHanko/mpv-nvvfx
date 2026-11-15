@@ -75,7 +75,7 @@ static bool configure(struct mp_filter *f, struct mp_image *input,
                        enum yuv_range range)
 {
     struct priv *p = f->priv;
-    if (!CUDA_CHECK(f, p->cu->cuStreamCreate(&p->stream, CU_STREAM_NON_BLOCKING)) ||
+    if (!CUDA_CHECK(f, p->cu->cuStreamCreate(&p->stream, CU_STREAM_DEFAULT)) ||
         !CUDA_CHECK(f, p->cu->cuEventCreate(&p->decoded, CU_EVENT_DISABLE_TIMING)))
         return false;
 
