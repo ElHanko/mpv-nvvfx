@@ -1386,6 +1386,7 @@ if features['nvvfx-vsr']
     # Headers only: the driver, NVRTC and NvVFX are loaded on filter use.
     dependencies += nvvfx_cuda.partial_dependency(compile_args: true, includes: true)
     sources += files('video/filter/vf_vsr.c',
+                     'video/filter/vf_truehdr.c',
                      'video/filter/vsr_proc.c',
                      'video/filter/yuv_to_rgba.c')
 endif

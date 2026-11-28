@@ -83,6 +83,7 @@ const struct m_obj_list af_obj_list = {
 const struct mp_user_filter_entry *vf_list[] = {
 #if HAVE_NVVFX_VSR
     &vf_vsr,
+    &vf_truehdr,
 #endif
     &vf_format,
     &vf_lavfi,

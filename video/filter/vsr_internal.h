@@ -47,6 +47,7 @@ struct vsr_context {
 };
 
 bool vsr_runtime_load(struct vsr_runtime *r, struct mp_log *log);
+bool truehdr_runtime_load(struct vsr_runtime *r, struct mp_log *log);
 void vsr_runtime_unload(struct vsr_runtime *r);
 bool vsr_init(struct vsr_context *c, struct vsr_runtime *r,
               struct mp_log *log, int in_w, int in_h, int out_w, int out_h,

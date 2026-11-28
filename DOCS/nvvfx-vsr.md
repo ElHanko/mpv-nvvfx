@@ -119,6 +119,30 @@ MPV_NVVFX_LIBDIR="$PWD/local/nvvfx/lib" \
   video.mkv
 ```
 
+## Optional RTX Video HDR (TrueHDR)
+
+Run `./prepare.sh` again to extract the two TrueHDR libraries from the
+verified SDK wheel, then run the normal `./build.sh`. The filter is built
+with `-Dnvvfx-vsr=enabled`. Example using NVDEC and gpu-next:
+
+```sh
+MPV_NVVFX_LIBDIR="$PWD/local/nvvfx/lib" ./build/mpv \
+  --vo=gpu-next --gpu-api=vulkan --hwdec=nvdec \
+  --vf-add=truehdr:luminance=650 video.mkv
+```
+
+When using both filters, put `truehdr` after `vsr`. TrueHDR accepts conventional
+Rec.709 SDR NV12/P010 CUDA frames and full-range RGBA CUDA frames from VSR.
+Existing HDR and unsupported inputs pass through. The first successful
+configuration logs the HDR10 output and configured peak. Supported options are
+`luminance` (400–2000 nits, default 650), `middle-gray` (10–100, default 50),
+`contrast` and `saturation` (0–200, defaults 100).
+
+The filter returns BT.2020/PQ RGB10A2. The current implementation copies the
+packed 10-bit image to host memory for upload by gpu-next. Actual HDR display
+requires a compatible display and output path. With normal X11 SDR output,
+gpu-next tone-maps the converted image back to SDR.
+
 ## Runtime loading
 
 NvVFX is loaded only when an actual `vsr` filter is created.
@@ -147,6 +171,8 @@ libVideoFXLocal.so
 libVideoFX.so
 libnvVFXVideoSuperRes.so
 libnvidia-ngx-vsr.so.1.8.3
+libnvidia-ngx-truehdr.so.1.2.3
+libnvVFXTrueHDR.so
 ```
 
 No TensorRT, libnvinfer or ONNX parser is required or loaded. The loader does

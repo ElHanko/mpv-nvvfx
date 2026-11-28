@@ -23,7 +23,7 @@ void vsr_runtime_unload(struct vsr_runtime *r)
 }
 
 static bool load_directory(struct vsr_runtime *r, struct mp_log *log,
-                           const char *dir)
+                           const char *dir, bool truehdr)
 {
     // NVIDIA VFX 0.2.0.0: preload every dependency globally before consumers.
     // Absolute paths avoid relying on the wheel-specific RPATH entries.
@@ -33,7 +33,8 @@ static bool load_directory(struct vsr_runtime *r, struct mp_log *log,
         "libnppif.so.12", "libnppig.so.12", "libnppim.so.12", "libnppist.so.12",
         "libnppitc.so.12", "libcudnn.so.9", "libNVCVImage.so",
         "libnvngxruntime.so", "libVideoFXLocal.so", "libVideoFX.so",
-        "libnvVFXVideoSuperRes.so", "libnvidia-ngx-vsr.so.1.8.3",
+        truehdr ? "libnvidia-ngx-truehdr.so.1.2.3" : "libnvVFXVideoSuperRes.so",
+        truehdr ? "libnvVFXTrueHDR.so" : "libnvidia-ngx-vsr.so.1.8.3",
     };
     void *image_lib = NULL, *vfx_lib = NULL;
     for (int i = 0; i < MP_ARRAY_SIZE(libs); i++) {
@@ -77,7 +78,7 @@ fail:
     return false;
 }
 
-bool vsr_runtime_load(struct vsr_runtime *r, struct mp_log *log)
+static bool runtime_load(struct vsr_runtime *r, struct mp_log *log, bool truehdr)
 {
     const char *dir = getenv("MPV_NVVFX_LIBDIR");
     if (!dir || !dir[0]) {
@@ -90,13 +91,23 @@ bool vsr_runtime_load(struct vsr_runtime *r, struct mp_log *log)
                "current-directory library lookup is disabled.\n");
         return false;
     }
-    if (load_directory(r, log, dir))
+    if (load_directory(r, log, dir, truehdr))
         return true;
 
     mp_err(log, "VSR: NvVFX runtime unavailable in %s. Check that the "
            "directory contains the matching runtime and dependencies.\n",
            dir);
     return false;
+}
+
+bool vsr_runtime_load(struct vsr_runtime *r, struct mp_log *log)
+{
+    return runtime_load(r, log, false);
+}
+
+bool truehdr_runtime_load(struct vsr_runtime *r, struct mp_log *log)
+{
+    return runtime_load(r, log, true);
 }
 
 static bool vfx_check(struct mp_log *log, int status, const char *operation)
