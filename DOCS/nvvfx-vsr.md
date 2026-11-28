@@ -23,8 +23,8 @@ installing the wheel or its dependencies. The exact wheel is
 its SHA256 must match
 `0252866a7b798a6f92c8543443d88f716e8c5bbc6a7ddd77a2754728dada9fa8`.
 A cached wheel is verified and reused; a checksum mismatch aborts preparation.
-Only the VSR libraries listed below are extracted, without TrueHDR, frame
-generation, TensorRT or ONNX parser libraries.
+The wheel extraction is limited to the shared and effect-specific libraries
+for VSR and TrueHDR listed under [Runtime loading](#runtime-loading).
 
 Download and extraction use disposable containers running the same
 `mpv-nvvfx-build:debian13-cuda13.2` image as `build.sh`; `prepare.sh` builds that
@@ -121,9 +121,10 @@ MPV_NVVFX_LIBDIR="$PWD/local/nvvfx/lib" \
 
 ## Optional RTX Video HDR (TrueHDR)
 
-Run `./prepare.sh` again to extract the two TrueHDR libraries from the
-verified SDK wheel, then run the normal `./build.sh`. The filter is built
-with `-Dnvvfx-vsr=enabled`. Example using NVDEC and gpu-next:
+If you prepared the runtime before TrueHDR support was added, run
+`./prepare.sh` again to extract its two libraries. The standard `./build.sh`
+builds the filter with `-Dnvvfx-vsr=enabled`. Use NVDEC and gpu-next for
+playback with the filter.
 
 ```sh
 MPV_NVVFX_LIBDIR="$PWD/local/nvvfx/lib" ./build/mpv \
@@ -145,13 +146,13 @@ gpu-next tone-maps the converted image back to SDR.
 
 ## Runtime loading
 
-NvVFX is loaded only when an actual `vsr` filter is created.
+`vsr` loads NvVFX when the filter is created. `truehdr` loads NvVFX when it
+receives its first supported SDR CUDA frame.
 `MPV_NVVFX_LIBDIR` is required and must point to the absolute directory
-containing the prepared NvVFX runtime. Relative paths are rejected. There is
-no compiled-in user-specific fallback path, and the filter never searches the
-working directory for NvVFX. The currently ELF-verified runtime layout is
-NVIDIA VFX 0.2.0.0. Every library below is mandatory and loaded in this order,
-using absolute paths and `RTLD_NOW | RTLD_GLOBAL`:
+containing the prepared NvVFX runtime. The loader rejects relative paths and
+looks for NvVFX exclusively in this directory. Both filters require the
+shared NVIDIA VFX 0.2.0.0 libraries below. The loader opens them in order
+using absolute paths and `RTLD_NOW | RTLD_GLOBAL`.
 
 ```text
 libcudart-256e6409.so.12.9.79
@@ -169,11 +170,14 @@ libNVCVImage.so
 libnvngxruntime.so
 libVideoFXLocal.so
 libVideoFX.so
-libnvVFXVideoSuperRes.so
-libnvidia-ngx-vsr.so.1.8.3
-libnvidia-ngx-truehdr.so.1.2.3
-libnvVFXTrueHDR.so
 ```
+
+Each filter then loads its required pair of effect libraries in this order.
+
+| Filter | First library | Second library |
+| --- | --- | --- |
+| `vsr` | `libnvVFXVideoSuperRes.so` | `libnvidia-ngx-vsr.so.1.8.3` |
+| `truehdr` | `libnvidia-ngx-truehdr.so.1.2.3` | `libnvVFXTrueHDR.so` |
 
 No TensorRT, libnvinfer or ONNX parser is required or loaded. The loader does
 not rely on wheel-specific RPATH entries, modify `LD_LIBRARY_PATH`, add system
@@ -183,10 +187,9 @@ Any dlopen failure reports the library name, complete attempted path and
 dlerror, then releases the directory's loaded handles before failure.
 All successful dlopen handles are kept per filter and closed in reverse order.
 
-The runtime needs `libNVCVImage.so`, `libVideoFX.so` and the matching dependency,
-effect and model files for `VideoSuperRes`. The filter checks required API
-symbols and each NvVFX setup/run status. Missing libraries, symbols or models
-produce an mpv error. The local runtime directory is ignored by Git.
+The loader checks the required API symbols in `libNVCVImage.so` and
+`libVideoFX.so`. Both filters check each NvVFX setup and processing status
+for their effect. The local runtime directory is ignored by Git.
 
 The CUDA driver is loaded through mpv's existing ffnvcodec loader. NVRTC is
 loaded when the first conversion kernel is needed: first
@@ -202,7 +205,7 @@ CUDA on the host is not a prerequisite for normal mpv startup/playback; a
 later real VSR test must supply NVRTC and the NvVFX runtime through authorized
 runtime provisioning. This implementation downloads or installs neither.
 
-## GPU data flow and lifetime
+## VSR GPU data flow and lifetime
 
 1. Receive `IMGFMT_CUDA` with NV12 or P010 planes from NVDEC.
 2. Retain the input hardware-frames reference and borrow its CUDA context.
@@ -230,10 +233,10 @@ an entire CUDA context.
 
 ## Provenance and license
 
-The six files in `video/filter/` are derived from the corresponding files in
-`src/mpv/video/filter/` of `zhangmq/vsr-player`, reference commit
-`f7941984e29c687bf2e318646728f06ee5e5cd0a`, read from
-from a local checkout of that reference commit without executing its scripts.
+The original VSR port derives six files in `video/filter/` from the
+corresponding files in `src/mpv/video/filter/` of `zhangmq/vsr-player` at
+`f7941984e29c687bf2e318646728f06ee5e5cd0a`. The files were read from
+a local checkout of that reference commit without executing its scripts.
 The reference repository's `LICENSE` is GPL version 2. The six source files
 carry GPL-2.0-only SPDX/provenance notices and refer to mpv's existing
 `LICENSE.GPL`. Those reference files contained no individual copyright
@@ -251,10 +254,10 @@ Specifically:
   normalization and CUDA/RGBA output lifetime concepts are adapted. FFmpeg
   manages the output frames on the existing device; the reference's custom
   context refcount/buffer destructors and secondary device creation are absent.
-- Only `vf_vsr` is added to `filters/user_filters.c/.h`. The upstream double
-  option parser already accepts ratios, so no custom option type is ported.
-- Meson lists only these three C translation units. Existing player, VO,
-  interop and decoder implementation files are unchanged.
+- `filters/user_filters.c/.h` register `vf_vsr` and `vf_truehdr`. VSR scale
+  ratios use the upstream double option parser.
+- Meson builds both filters along with `vsr_proc.c` and `yuv_to_rgba.c`
+  through the `nvvfx-vsr` feature.
 
 Not ported: scale=auto, render-target/VOCTRL_GET_RENDER_TARGET_SIZE queries,
 X11/Wayland patches, hwup, RIFE, TensorRT-RIFE, frame interpolation,
@@ -299,8 +302,8 @@ option parsing in the current build; parsing is unchanged by this fix.
 Image correctness, P010, seeking/reconfiguration and performance have not
 been systematically validated.
 
-The MVP accepts only CUDA NV12/P010 input; software frames fail. RGBA is U8,
-so P010 precision is reduced to eight bits. There is no HDR tone mapping or
+The VSR filter requires CUDA NV12/P010 input. Its RGBA output uses U8
+channels, reducing P010 precision to eight bits. There is no HDR tone mapping or
 constant-luminance/Dolby Vision conversion. Each output dimension is limited
 to 8192; the actual runtime may impose narrower limits. Processing synchronizes
 once per frame and makes one GPU output copy for correct buffer ownership;
