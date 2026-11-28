@@ -24,6 +24,7 @@ LIBRARIES = [
     'libnppitc.so.12', 'libcudnn.so.9', 'libNVCVImage.so', 'libnvngxruntime.so',
     'libVideoFXLocal.so', 'libVideoFX.so', 'libnvVFXVideoSuperRes.so',
     'libnvidia-ngx-vsr.so.1.8.3',
+    'libnvidia-ngx-truehdr.so.1.2.3', 'libnvVFXTrueHDR.so',
 ]
 
 
@@ -34,7 +35,6 @@ def make_wheel(missing=None):
             if name != missing:
                 directory = 'nvidia_vfx.libs/' if name.startswith('libcudart-') else 'nvvfx/libs/'
                 archive.writestr(directory + name, b'fixture library ' + name.encode())
-        archive.writestr('nvvfx/libs/libnvVFXTrueHDR.so', b'excluded')
         archive.writestr('nvvfx/libs/libnvVFXVideoFrameGeneration.so', b'excluded')
         archive.writestr('nvvfx/libs/libnvinfer.so', b'excluded')
     return buffer.getvalue()

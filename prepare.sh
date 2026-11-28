@@ -11,6 +11,7 @@ LIBRARIES=(
   libnppif.so.12 libnppig.so.12 libnppim.so.12 libnppist.so.12 libnppitc.so.12
   libcudnn.so.9 libNVCVImage.so libnvngxruntime.so libVideoFXLocal.so libVideoFX.so
   libnvVFXVideoSuperRes.so libnvidia-ngx-vsr.so.1.8.3
+  libnvidia-ngx-truehdr.so.1.2.3 libnvVFXTrueHDR.so
 )
 NVRTC=(libnvrtc.so.13 libnvrtc-builtins.so.13.2)
 
@@ -33,7 +34,7 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   docker build -t "$IMAGE" -f "$ROOT_DIR/Dockerfile" "$ROOT_DIR"
 fi
 
-echo '=== NVIDIA VFX 0.2.0.0: Download, SHA256 und VSR-Extraktion ==='
+echo '=== NVIDIA VFX 0.2.0.0: Download, SHA256 und VSR-/TrueHDR-Extraktion ==='
 docker run --rm -i --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$ROOT_DIR/local:/runtime" "$IMAGE" \
   python3 - "$WHEEL" "$SHA256" "${LIBRARIES[@]}" <<'PY'
