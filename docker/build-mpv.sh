@@ -26,7 +26,7 @@ meson setup build \
   -Dnvvfx-vsr=enabled \
   -Dpipewire=enabled \
   -Dalsa=enabled \
-  -Dlua=lua5.2 \
+  -Dlua=luajit \
   -Dlcms2=enabled \
   --buildtype=release
 

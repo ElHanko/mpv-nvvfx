@@ -42,7 +42,7 @@ RUN sed -i \
       libxpresent-dev \
       libxrandr-dev \
       libxss-dev \
-      liblua5.2-dev \
+      libluajit-5.1-dev \
  && pkgconf --exists --print-errors 'libplacebo >= 7.387.0' \
  && rm -rf /var/lib/apt/lists/*
 
