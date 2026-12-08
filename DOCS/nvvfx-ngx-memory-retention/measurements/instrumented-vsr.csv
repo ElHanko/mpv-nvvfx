@@ -1,0 +1,5 @@
+sample,requested_skips,playlist_pos,elapsed_s,time_pos,hwdec,output_format,output_width,output_height,filters,rss_mib,pss_mib,ngx_rss_mib,ngx_pss_mib,ngx_inodes,ngx_vsr_inodes,ngx_truehdr_inodes,vram_compute_pid_mib,vram_gpu_total_by_index_mib
+0,0,0,4.05,3.0,nvdec,cuda,3840,2160,"[{""name"":""vsr"",""label"":""nvvfx-vsr"",""enabled"":true,""params"":{""scale"":""2"",""quality"":""ultra""}}]",604.48,426.67,14.05,14.05,2,1,1,1327,0:4198
+1,1,1,8.59,3.03,nvdec,cuda,3840,2160,"[{""name"":""vsr"",""label"":""nvvfx-vsr"",""enabled"":true,""params"":{""scale"":""2"",""quality"":""ultra""}}]",630.61,452.8,28.11,28.11,4,2,2,1297,0:4168
+2,2,2,13.18,3.17,nvdec,cuda,3840,2160,"[{""name"":""vsr"",""label"":""nvvfx-vsr"",""enabled"":true,""params"":{""scale"":""2"",""quality"":""ultra""}}]",648.43,470.63,42.16,42.16,6,3,3,1297,0:4168
+3,3,3,17.58,3.0,nvdec,cuda,3840,2160,"[{""name"":""vsr"",""label"":""nvvfx-vsr"",""enabled"":true,""params"":{""scale"":""2"",""quality"":""ultra""}}]",664.04,486.24,56.22,56.22,8,4,4,1297,0:4168

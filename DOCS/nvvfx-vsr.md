@@ -296,6 +296,11 @@ Local build/test logs are in `test/nvvfx-vsr/*.log` and are Git-ignored.
 
 ## Remaining validation and limits
 
+NVIDIA VFX 0.2.0.0 retains NGX memfds across effect teardown on the tested
+Linux runtime. See the [NGX memory retention investigation](nvvfx-ngx-memory-retention.md)
+for the measured growth, discarded runtime-lifetime experiment and
+regression procedure.
+
 NVIDIA VFX 0.2.0.0 libraries are now present in `local/nvvfx/lib`.
 After the NVRTC builtins preload fix, the ten-second test video plays to EOF
 with `MPV_NVVFX_LIBDIR` set, `--vf='vsr:scale=2:quality=high'` and no

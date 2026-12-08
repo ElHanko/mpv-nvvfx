@@ -1,0 +1,103 @@
+# Selected dynamic loader events from the same unmodified VSR production run.
+# SHA256 of the original mpv loader stream 786693fb68f792fcec3d8df533b670af2372c1bad53925c3a74a0f5408fc75ea
+# Retains source line numbers. The repository path is relative and the PID is omitted.
+# At process exit the main program is shown with an empty loader name.
+
+ 7773  file=local/nvvfx/lib/libnvngxruntime.so [0];  generating link map
+ 7784  file=local/nvvfx/lib/libVideoFXLocal.so [0];  generating link map
+ 7798  file=local/nvvfx/lib/libVideoFX.so [0];  generating link map
+ 7812  file=local/nvvfx/lib/libnvVFXVideoSuperRes.so [0];  generating link map
+ 7823  file=local/nvvfx/lib/libnvidia-ngx-vsr.so.1.8.3 [0];  generating link map
+ 7934  file=/proc/self/fd/147 [0];  dynamically loaded by /usr/lib/x86_64-linux-gnu/libnvidia-ngx.so.1 [0]
+ 7935  file=/proc/self/fd/147 [0];  generating link map
+ 7936  dynamic: 0x00007f46a7eb49c8  base: 0x00007f46a7a00000   size: 0x00000000005bdd20
+ 7940  calling init: /proc/self/fd/147
+ 7942  opening file=/proc/self/fd/147 [0]; direct_opencount=1
+ 7955  file=/proc/self/fd/148 [0];  dynamically loaded by /usr/lib/x86_64-linux-gnu/libnvidia-ngx.so.1 [0]
+ 7956  file=/proc/self/fd/148 [0];  generating link map
+ 7957  dynamic: 0x00007f46a6f6b9c0  base: 0x00007f46a3e00000   size: 0x0000000003a731e0
+ 7961  calling init: /proc/self/fd/148
+ 7963  opening file=/proc/self/fd/148 [0]; direct_opencount=1
+ 8048  closing file=local/nvvfx/lib/libnvVFXVideoSuperRes.so; direct_opencount=1
+ 8050  calling fini: local/nvvfx/lib/libnvidia-ngx-vsr.so.1.8.3 [0]
+ 8053  file=local/nvvfx/lib/libnvidia-ngx-vsr.so.1.8.3 [0];  destroying link map
+ 8055  calling fini: local/nvvfx/lib/libnvVFXVideoSuperRes.so [0]
+ 8058  file=local/nvvfx/lib/libnvVFXVideoSuperRes.so [0];  destroying link map
+ 8060  calling fini: local/nvvfx/lib/libVideoFX.so [0]
+ 8063  file=local/nvvfx/lib/libVideoFX.so [0];  destroying link map
+ 8065  closing file=local/nvvfx/lib/libVideoFXLocal.so; direct_opencount=1
+ 8141  file=local/nvvfx/lib/libVideoFX.so [0];  generating link map
+ 8155  file=local/nvvfx/lib/libnvVFXVideoSuperRes.so [0];  generating link map
+ 8166  file=local/nvvfx/lib/libnvidia-ngx-vsr.so.1.8.3 [0];  generating link map
+ 8262  file=/proc/self/fd/173 [0];  dynamically loaded by /usr/lib/x86_64-linux-gnu/libnvidia-ngx.so.1 [0]
+ 8263  file=/proc/self/fd/173 [0];  generating link map
+ 8264  dynamic: 0x00007f46a9eb49c8  base: 0x00007f46a9a00000   size: 0x00000000005bdd20
+ 8268  calling init: /proc/self/fd/173
+ 8270  opening file=/proc/self/fd/173 [0]; direct_opencount=1
+ 8283  file=/proc/self/fd/174 [0];  dynamically loaded by /usr/lib/x86_64-linux-gnu/libnvidia-ngx.so.1 [0]
+ 8284  file=/proc/self/fd/174 [0];  generating link map
+ 8285  dynamic: 0x00007f469f56b9c0  base: 0x00007f469c400000   size: 0x0000000003a731e0
+ 8289  calling init: /proc/self/fd/174
+ 8291  opening file=/proc/self/fd/174 [0]; direct_opencount=1
+ 8342  closing file=local/nvvfx/lib/libnvVFXVideoSuperRes.so; direct_opencount=1
+ 8344  calling fini: local/nvvfx/lib/libnvidia-ngx-vsr.so.1.8.3 [0]
+ 8347  file=local/nvvfx/lib/libnvidia-ngx-vsr.so.1.8.3 [0];  destroying link map
+ 8349  calling fini: local/nvvfx/lib/libnvVFXVideoSuperRes.so [0]
+ 8352  file=local/nvvfx/lib/libnvVFXVideoSuperRes.so [0];  destroying link map
+ 8354  calling fini: local/nvvfx/lib/libVideoFX.so [0]
+ 8357  file=local/nvvfx/lib/libVideoFX.so [0];  destroying link map
+ 8359  closing file=local/nvvfx/lib/libVideoFXLocal.so; direct_opencount=2
+ 8435  file=local/nvvfx/lib/libVideoFX.so [0];  generating link map
+ 8449  file=local/nvvfx/lib/libnvVFXVideoSuperRes.so [0];  generating link map
+ 8460  file=local/nvvfx/lib/libnvidia-ngx-vsr.so.1.8.3 [0];  generating link map
+ 8556  file=/proc/self/fd/177 [0];  dynamically loaded by /usr/lib/x86_64-linux-gnu/libnvidia-ngx.so.1 [0]
+ 8557  file=/proc/self/fd/177 [0];  generating link map
+ 8558  dynamic: 0x00007f46abeb49c8  base: 0x00007f46aba00000   size: 0x00000000005bdd20
+ 8562  calling init: /proc/self/fd/177
+ 8564  opening file=/proc/self/fd/177 [0]; direct_opencount=1
+ 8577  file=/proc/self/fd/178 [0];  dynamically loaded by /usr/lib/x86_64-linux-gnu/libnvidia-ngx.so.1 [0]
+ 8578  file=/proc/self/fd/178 [0];  generating link map
+ 8579  dynamic: 0x00007f46a336b9c0  base: 0x00007f46a0200000   size: 0x0000000003a731e0
+ 8583  calling init: /proc/self/fd/178
+ 8585  opening file=/proc/self/fd/178 [0]; direct_opencount=1
+ 8636  closing file=local/nvvfx/lib/libnvVFXVideoSuperRes.so; direct_opencount=1
+ 8638  calling fini: local/nvvfx/lib/libnvidia-ngx-vsr.so.1.8.3 [0]
+ 8641  file=local/nvvfx/lib/libnvidia-ngx-vsr.so.1.8.3 [0];  destroying link map
+ 8643  calling fini: local/nvvfx/lib/libnvVFXVideoSuperRes.so [0]
+ 8646  file=local/nvvfx/lib/libnvVFXVideoSuperRes.so [0];  destroying link map
+ 8648  calling fini: local/nvvfx/lib/libVideoFX.so [0]
+ 8651  file=local/nvvfx/lib/libVideoFX.so [0];  destroying link map
+ 8653  closing file=local/nvvfx/lib/libVideoFXLocal.so; direct_opencount=3
+ 8729  file=local/nvvfx/lib/libVideoFX.so [0];  generating link map
+ 8743  file=local/nvvfx/lib/libnvVFXVideoSuperRes.so [0];  generating link map
+ 8754  file=local/nvvfx/lib/libnvidia-ngx-vsr.so.1.8.3 [0];  generating link map
+ 8850  file=/proc/self/fd/181 [0];  dynamically loaded by /usr/lib/x86_64-linux-gnu/libnvidia-ngx.so.1 [0]
+ 8851  file=/proc/self/fd/181 [0];  generating link map
+ 8852  dynamic: 0x00007f46ab8b49c8  base: 0x00007f46ab400000   size: 0x00000000005bdd20
+ 8856  calling init: /proc/self/fd/181
+ 8858  opening file=/proc/self/fd/181 [0]; direct_opencount=1
+ 8871  file=/proc/self/fd/182 [0];  dynamically loaded by /usr/lib/x86_64-linux-gnu/libnvidia-ngx.so.1 [0]
+ 8872  file=/proc/self/fd/182 [0];  generating link map
+ 8873  dynamic: 0x00007f469756b9c0  base: 0x00007f4694400000   size: 0x0000000003a731e0
+ 8877  calling init: /proc/self/fd/182
+ 8879  opening file=/proc/self/fd/182 [0]; direct_opencount=1
+ 8930  closing file=local/nvvfx/lib/libnvVFXVideoSuperRes.so; direct_opencount=1
+ 8932  calling fini: local/nvvfx/lib/libnvidia-ngx-vsr.so.1.8.3 [0]
+ 8935  file=local/nvvfx/lib/libnvidia-ngx-vsr.so.1.8.3 [0];  destroying link map
+ 8937  calling fini: local/nvvfx/lib/libnvVFXVideoSuperRes.so [0]
+ 8940  file=local/nvvfx/lib/libnvVFXVideoSuperRes.so [0];  destroying link map
+ 8942  calling fini: local/nvvfx/lib/libVideoFX.so [0]
+ 8945  file=local/nvvfx/lib/libVideoFX.so [0];  destroying link map
+ 8947  closing file=local/nvvfx/lib/libVideoFXLocal.so; direct_opencount=4
+ 9126  calling fini:  [0]
+ 9721  calling fini: local/nvvfx/lib/libVideoFXLocal.so [0]
+ 9724  calling fini: local/nvvfx/lib/libnvngxruntime.so [0]
+ 9760  calling fini: /usr/lib/x86_64-linux-gnu/libnvidia-ngx.so.1 [0]
+ 9763  calling fini: /proc/self/fd/147 [0]
+ 9766  calling fini: /proc/self/fd/148 [0]
+ 9790  calling fini: /proc/self/fd/173 [0]
+ 9793  calling fini: /proc/self/fd/174 [0]
+ 9796  calling fini: /proc/self/fd/177 [0]
+ 9799  calling fini: /proc/self/fd/178 [0]
+ 9802  calling fini: /proc/self/fd/181 [0]
+ 9805  calling fini: /proc/self/fd/182 [0]

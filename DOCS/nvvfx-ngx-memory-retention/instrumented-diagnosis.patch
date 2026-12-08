@@ -1,0 +1,528 @@
+diff --git a/video/filter/vf_truehdr.c b/video/filter/vf_truehdr.c
+index f40dd452eab4cb0217d73a6b7cc08c433b39c494..dfc774ed6dfdecec270ef15e45a6ce1c7c591781 100644
+--- a/video/filter/vf_truehdr.c
++++ b/video/filter/vf_truehdr.c
+@@ -49,6 +49,8 @@ static bool cuda_ok(struct mp_filter *f, CudaFunctions *cu,
+ }
+
+ #define CUDA_OK(call) cuda_ok(f, p->cu, p->cu->call, #call)
++#define CUDA_TRACE(enabled, name, call) \
++    cuda_ok(f, p->cu, NGX_TRACE_IF((enabled), f->log, (name), p->cu->call), #call)
+
+ static bool vfx_ok(struct mp_filter *f, int result, const char *operation)
+ {
+@@ -59,6 +61,8 @@ static bool vfx_ok(struct mp_filter *f, int result, const char *operation)
+ }
+
+ #define VFX_OK(call) vfx_ok(f, p->runtime.call, #call)
++#define VFX_TRACE(enabled, name, call) \
++    vfx_ok(f, NGX_TRACE_IF((enabled), f->log, (name), p->runtime.call), #call)
+
+ static void release_pipeline(struct mp_filter *f)
+ {
+@@ -66,22 +70,23 @@ static void release_pipeline(struct mp_filter *f)
+     if (p->ctx) {
+         CUcontext previous;
+         // Keep the device and all handles intact so destroy can retry a failed push.
+-        if (!CUDA_OK(cuCtxPushCurrent(p->ctx)))
++        if (!CUDA_TRACE(true, "cuCtxPushCurrent", cuCtxPushCurrent(p->ctx)))
+             return;
+         if (p->stream)
+-            CUDA_OK(cuStreamSynchronize(p->stream));
++            CUDA_TRACE(true, "cuStreamSynchronize", cuStreamSynchronize(p->stream));
+         if (p->effect)
+-            p->runtime.destroy(p->effect);
++            NGX_TRACE_VOID(f->log, "NvVFX_DestroyEffect", p->runtime.destroy(p->effect));
+         if (p->input.pixels)
+-            p->runtime.dealloc(&p->input);
++            NGX_TRACE_VOID(f->log, "NvCVImage_Dealloc_in", p->runtime.dealloc(&p->input));
+         if (p->output.pixels)
+-            p->runtime.dealloc(&p->output);
+-        yuv_to_rgba_destroy(&p->converter, p->cu);
++            NGX_TRACE_VOID(f->log, "NvCVImage_Dealloc_out", p->runtime.dealloc(&p->output));
++        NGX_TRACE_VOID(f->log, "yuv_to_rgba_destroy",
++                       yuv_to_rgba_destroy(&p->converter, p->cu));
+         if (p->ready)
+-            CUDA_OK(cuEventDestroy(p->ready));
++            CUDA_TRACE(true, "cuEventDestroy", cuEventDestroy(p->ready));
+         if (p->stream)
+-            CUDA_OK(cuStreamDestroy(p->stream));
+-        CUDA_OK(cuCtxPopCurrent(&previous));
++            CUDA_TRACE(true, "cuStreamDestroy", cuStreamDestroy(p->stream));
++        CUDA_TRACE(true, "cuCtxPopCurrent", cuCtxPopCurrent(&previous));
+     }
+     p->effect = NULL;
+     p->input = (NvCVImage){0};
+@@ -104,24 +109,25 @@ static bool configure(struct mp_filter *f, struct mp_image *input,
+                          ? YUV_RANGE_FULL : YUV_RANGE_LIMITED;
+
+     // The effect uses the legacy default stream internally in SDK 1.3.
+-    if (!CUDA_OK(cuStreamCreate(&p->stream, CU_STREAM_DEFAULT)) ||
+-        !CUDA_OK(cuEventCreate(&p->ready, CU_EVENT_DISABLE_TIMING)) ||
+-        (!rgba && !yuv_to_rgba_init(&p->converter, p->cu, f->log,
+-                                   p->runtime.dir, depth, matrix, range)))
++    if (!CUDA_TRACE(true, "cuStreamCreate", cuStreamCreate(&p->stream, CU_STREAM_DEFAULT)) ||
++        !CUDA_TRACE(true, "cuEventCreate", cuEventCreate(&p->ready, CU_EVENT_DISABLE_TIMING)) ||
++        (!rgba && !NGX_TRACE(f->log, "yuv_to_rgba_init",
++                             yuv_to_rgba_init(&p->converter, p->cu, f->log,
++                                              p->runtime.dir, depth, matrix, range))))
+         return false;
+
+     // Packed CUDA images: RGBA/U8 input, RGB10A2/P32 output.
+-    if (!VFX_OK(create("TrueHDR", &p->effect)) || !p->effect ||
+-        !VFX_OK(alloc(&p->input, w, h, 6, 1, 0, 1, 32)) ||
+-        !VFX_OK(alloc(&p->output, w, h, 13, 11, 0, 1, 32)) ||
++    if (!VFX_TRACE(true, "NvVFX_CreateEffect", create("TrueHDR", &p->effect)) || !p->effect ||
++        !VFX_TRACE(true, "NvCVImage_Alloc_in", alloc(&p->input, w, h, 6, 1, 0, 1, 32)) ||
++        !VFX_TRACE(true, "NvCVImage_Alloc_out", alloc(&p->output, w, h, 13, 11, 0, 1, 32)) ||
+         !VFX_OK(set_u32(p->effect, "Luminance", o->luminance)) ||
+         !VFX_OK(set_u32(p->effect, "MiddleGray", o->middle_gray)) ||
+         !VFX_OK(set_u32(p->effect, "Contrast", o->contrast)) ||
+         !VFX_OK(set_u32(p->effect, "Saturation", o->saturation)) ||
+         !VFX_OK(set_image(p->effect, "SrcImage0", &p->input)) ||
+         !VFX_OK(set_image(p->effect, "DstImage0", &p->output)) ||
+-        !VFX_OK(set_stream(p->effect, "CudaStream", p->stream)) ||
+-        !VFX_OK(load(p->effect)))
++        !VFX_TRACE(true, "NvVFX_SetCudaStream", set_stream(p->effect, "CudaStream", p->stream)) ||
++        !VFX_TRACE(true, "NvVFX_Load", load(p->effect)))
+         return false;
+
+     p->params = input->params;
+@@ -156,7 +162,8 @@ static struct mp_image *convert(struct mp_filter *f, struct mp_image *input,
+ {
+     struct priv *p = f->priv;
+     CUcontext previous;
+-    if (!CUDA_OK(cuCtxPushCurrent(p->ctx)))
++    bool first_frame = !p->effect;
++    if (!CUDA_TRACE(first_frame, "cuCtxPushCurrent", cuCtxPushCurrent(p->ctx)))
+         return NULL;
+
+     struct mp_image *output = NULL;
+@@ -164,8 +171,8 @@ static struct mp_image *convert(struct mp_filter *f, struct mp_image *input,
+         !CUDA_OK(cuEventRecord(p->ready, device->stream)) ||
+         !CUDA_OK(cuStreamWaitEvent(p->stream, p->ready, 0)) ||
+         !upload_input(f, input) ||
+-        !VFX_OK(run(p->effect, 0)) ||
+-        !CUDA_OK(cuStreamSynchronize(p->stream)))
++        !VFX_TRACE(first_frame, "NvVFX_Run", run(p->effect, 0)) ||
++        !CUDA_TRACE(first_frame, "cuStreamSynchronize", cuStreamSynchronize(p->stream)))
+         goto done;
+
+     // Use a real packed RGB format for gpu-next's software-frame upload path.
+@@ -208,7 +215,7 @@ static struct mp_image *convert(struct mp_filter *f, struct mp_image *input,
+ done:
+     // Even a partially submitted frame must finish before its input is released.
+     if (!output && p->stream)
+-        CUDA_OK(cuStreamSynchronize(p->stream));
++        CUDA_TRACE(true, "cuStreamSynchronize", cuStreamSynchronize(p->stream));
+     if (!CUDA_OK(cuCtxPopCurrent(&previous))) {
+         talloc_free(output);
+         output = NULL;
+@@ -290,9 +297,9 @@ passthrough:
+ static void destroy(struct mp_filter *f)
+ {
+     struct priv *p = f->priv;
+-    release_pipeline(f);
++    NGX_TRACE_VOID(f->log, "TrueHDR_pipeline_release", release_pipeline(f));
+     av_buffer_unref(&p->input_frames);
+-    vsr_runtime_unload(&p->runtime);
++    NGX_TRACE_VOID(f->log, "VFX_library_unload", vsr_runtime_unload(&p->runtime));
+     cuda_free_functions(&p->cu);
+ }
+
+diff --git a/video/filter/vf_vsr.c b/video/filter/vf_vsr.c
+index 7fe601693f1172f5b46b2b3e9b481cbf18feb95a..66625ae30c0a84b7eb667647222d63eedf1e58c3 100644
+--- a/video/filter/vf_vsr.c
++++ b/video/filter/vf_vsr.c
+@@ -41,23 +41,27 @@ struct priv {
+
+ #define CUDA_CHECK(f, expression) \
+     vsr_cuda_check((f)->log, p->cu, (expression), #expression)
++#define CUDA_TRACE(f, enabled, name, expression) \
++    vsr_cuda_check((f)->log, p->cu, \
++                   NGX_TRACE_IF((enabled), (f)->log, (name), (expression)), #expression)
+
+ static void release_pipeline(struct mp_filter *f)
+ {
+     struct priv *p = f->priv;
+     if (p->ctx) {
+         CUcontext dummy;
+-        if (CUDA_CHECK(f, p->cu->cuCtxPushCurrent(p->ctx))) {
++        if (CUDA_TRACE(f, true, "cuCtxPushCurrent", p->cu->cuCtxPushCurrent(p->ctx))) {
+             // Wait only for our own work, never the VO's stream/default context.
+             if (p->stream)
+-                CUDA_CHECK(f, p->cu->cuStreamSynchronize(p->stream));
+-            vsr_destroy(&p->vsr, &p->runtime);
+-            yuv_to_rgba_destroy(&p->converter, p->cu);
++                CUDA_TRACE(f, true, "cuStreamSynchronize", p->cu->cuStreamSynchronize(p->stream));
++            vsr_destroy(&p->vsr, &p->runtime, f->log);
++            NGX_TRACE_VOID(f->log, "yuv_to_rgba_destroy",
++                           yuv_to_rgba_destroy(&p->converter, p->cu));
+             if (p->decoded)
+-                CUDA_CHECK(f, p->cu->cuEventDestroy(p->decoded));
++                CUDA_TRACE(f, true, "cuEventDestroy", p->cu->cuEventDestroy(p->decoded));
+             if (p->stream)
+-                CUDA_CHECK(f, p->cu->cuStreamDestroy(p->stream));
+-            CUDA_CHECK(f, p->cu->cuCtxPopCurrent(&dummy));
++                CUDA_TRACE(f, true, "cuStreamDestroy", p->cu->cuStreamDestroy(p->stream));
++            CUDA_TRACE(f, true, "cuCtxPopCurrent", p->cu->cuCtxPopCurrent(&dummy));
+         }
+     }
+     av_buffer_unref(&p->output_frames);
+@@ -75,8 +79,10 @@ static bool configure(struct mp_filter *f, struct mp_image *input,
+                        enum yuv_range range)
+ {
+     struct priv *p = f->priv;
+-    if (!CUDA_CHECK(f, p->cu->cuStreamCreate(&p->stream, CU_STREAM_DEFAULT)) ||
+-        !CUDA_CHECK(f, p->cu->cuEventCreate(&p->decoded, CU_EVENT_DISABLE_TIMING)))
++    if (!CUDA_TRACE(f, true, "cuStreamCreate",
++                    p->cu->cuStreamCreate(&p->stream, CU_STREAM_DEFAULT)) ||
++        !CUDA_TRACE(f, true, "cuEventCreate",
++                    p->cu->cuEventCreate(&p->decoded, CU_EVENT_DISABLE_TIMING)))
+         return false;
+
+     AVHWFramesContext *source = (void *)p->input_frames->data;
+@@ -88,14 +94,16 @@ static bool configure(struct mp_filter *f, struct mp_image *input,
+     frames->sw_format = AV_PIX_FMT_RGBA;
+     frames->width = out_w;
+     frames->height = out_h;
+-    int result = av_hwframe_ctx_init(p->output_frames);
++    int result = NGX_TRACE(f->log, "av_hwframe_ctx_init",
++                           av_hwframe_ctx_init(p->output_frames));
+     if (result < 0) {
+         MP_ERR(f, "VSR: cannot initialize CUDA/RGBA output frames (%d).\n", result);
+         return false;
+     }
+     int bit_depth = input->params.hw_subfmt == IMGFMT_NV12 ? 8 : 16;
+-    if (!yuv_to_rgba_init(&p->converter, p->cu, f->log, p->runtime.dir,
+-                          bit_depth, matrix, range) ||
++    if (!NGX_TRACE(f->log, "yuv_to_rgba_init",
++                   yuv_to_rgba_init(&p->converter, p->cu, f->log, p->runtime.dir,
++                                    bit_depth, matrix, range)) ||
+         !vsr_init(&p->vsr, &p->runtime, f->log, input->w, input->h,
+                   out_w, out_h, p->opts->quality, p->stream))
+         return false;
+@@ -162,7 +170,8 @@ static void process(struct mp_filter *f)
+         p->ctx = device->cuda_ctx;
+     }
+     CUcontext dummy;
+-    if (!CUDA_CHECK(f, p->cu->cuCtxPushCurrent(p->ctx)))
++    bool first_frame = !p->configured;
++    if (!CUDA_TRACE(f, first_frame, "cuCtxPushCurrent", p->cu->cuCtxPushCurrent(p->ctx)))
+         goto fail;
+
+     struct mp_image *output = NULL;
+@@ -179,13 +188,13 @@ static void process(struct mp_filter *f)
+     // NvVFX vor dem ersten sichtbaren Frame vorwaermen.
+     if (p->warmup_pending) {
+         for (int i = 0; i < 2; i++) {
+-            if (!vsr_process(&p->vsr, &p->runtime, f->log))
++            if (!vsr_process(&p->vsr, &p->runtime, f->log, first_frame))
+                 goto cuda_fail;
+         }
+         p->warmup_pending = false;
+     }
+
+-    if (!vsr_process(&p->vsr, &p->runtime, f->log))
++    if (!vsr_process(&p->vsr, &p->runtime, f->log, first_frame))
+         goto cuda_fail;
+
+     avframe = av_frame_alloc();
+@@ -204,7 +213,7 @@ static void process(struct mp_filter *f)
+         .Height = out_h,
+     };
+     if (!CUDA_CHECK(f, p->cu->cuMemcpy2DAsync(&copy, p->stream)) ||
+-        !CUDA_CHECK(f, p->cu->cuStreamSynchronize(p->stream)))
++        !CUDA_TRACE(f, first_frame, "cuStreamSynchronize", p->cu->cuStreamSynchronize(p->stream)))
+         goto cuda_fail;
+     // Finished GPU work before freeing the input or handing output to the VO.
+     // Each output owns its buffer; subsequent Run calls cannot overwrite it.
+@@ -246,7 +255,7 @@ static void process(struct mp_filter *f)
+ cuda_fail:
+     // Preserve input/output memory until even partially submitted work ends.
+     if (p->stream)
+-        CUDA_CHECK(f, p->cu->cuStreamSynchronize(p->stream));
++        CUDA_TRACE(f, true, "cuStreamSynchronize", p->cu->cuStreamSynchronize(p->stream));
+     av_frame_free(&avframe);
+     CUDA_CHECK(f, p->cu->cuCtxPopCurrent(&dummy));
+ fail:
+@@ -259,8 +268,8 @@ fail:
+ static void destroy(struct mp_filter *f)
+ {
+     struct priv *p = f->priv;
+-    release_pipeline(f);
+-    vsr_runtime_unload(&p->runtime);
++    NGX_TRACE_VOID(f->log, "VSR_pipeline_release", release_pipeline(f));
++    NGX_TRACE_VOID(f->log, "VFX_library_unload", vsr_runtime_unload(&p->runtime));
+     cuda_free_functions(&p->cu);
+ }
+
+diff --git a/video/filter/vsr_internal.h b/video/filter/vsr_internal.h
+index 301dc8e00dbe1d24bbe00dbf44eaf55e1a211c60..b940da73f86c3b8293e5d75c27fe64886b339642 100644
+--- a/video/filter/vsr_internal.h
++++ b/video/filter/vsr_internal.h
+@@ -10,6 +10,7 @@
+
+ #include <stdbool.h>
+ #include "cuda_shared.h"
++#include "video/ngx_trace.h"
+
+ // C ABI declarations derived from the reference, without SDK binaries/headers.
+ typedef struct NvCVImage {
+@@ -53,6 +54,6 @@ bool vsr_init(struct vsr_context *c, struct vsr_runtime *r,
+               struct mp_log *log, int in_w, int in_h, int out_w, int out_h,
+               int quality, CUstream stream);
+ bool vsr_process(struct vsr_context *c, struct vsr_runtime *r,
+-                 struct mp_log *log);
++                 struct mp_log *log, bool first_frame);
+ // Caller must make the borrowed CUDA context current and finish stream work.
+-void vsr_destroy(struct vsr_context *c, struct vsr_runtime *r);
++void vsr_destroy(struct vsr_context *c, struct vsr_runtime *r, struct mp_log *log);
+diff --git a/video/filter/vsr_proc.c b/video/filter/vsr_proc.c
+index 3014199952dd04ffffa808aaadd7e232c6442f5a..98e2ff7253e78cd0a205474a93269aafed0b4c10 100644
+--- a/video/filter/vsr_proc.c
++++ b/video/filter/vsr_proc.c
+@@ -74,7 +74,7 @@ static bool load_directory(struct vsr_runtime *r, struct mp_log *log,
+     r->dir = talloc_strdup(NULL, dir);
+     return true;
+ fail:
+-    vsr_runtime_unload(r);
++    NGX_TRACE_VOID(log, "VFX_library_rollback", vsr_runtime_unload(r));
+     return false;
+ }
+
+@@ -91,7 +91,7 @@ static bool runtime_load(struct vsr_runtime *r, struct mp_log *log, bool truehdr
+                "current-directory library lookup is disabled.\n");
+         return false;
+     }
+-    if (load_directory(r, log, dir, truehdr))
++    if (NGX_TRACE(log, "VFX_library_load", load_directory(r, log, dir, truehdr)))
+         return true;
+
+     mp_err(log, "VSR: NvVFX runtime unavailable in %s. Check that the "
+@@ -119,14 +119,14 @@ static bool vfx_check(struct mp_log *log, int status, const char *operation)
+     return false;
+ }
+
+-void vsr_destroy(struct vsr_context *c, struct vsr_runtime *r)
++void vsr_destroy(struct vsr_context *c, struct vsr_runtime *r, struct mp_log *log)
+ {
+     if (c->effect)
+-        r->destroy(c->effect);
++        NGX_TRACE_VOID(log, "NvVFX_DestroyEffect", r->destroy(c->effect));
+     if (c->input.pixels)
+-        r->dealloc(&c->input);
++        NGX_TRACE_VOID(log, "NvCVImage_Dealloc_in", r->dealloc(&c->input));
+     if (c->output.pixels)
+-        r->dealloc(&c->output);
++        NGX_TRACE_VOID(log, "NvCVImage_Dealloc_out", r->dealloc(&c->output));
+     *c = (struct vsr_context){0};
+ }
+
+@@ -136,14 +136,18 @@ bool vsr_init(struct vsr_context *c, struct vsr_runtime *r,
+ {
+     c->stream = stream;
+     // NVCV_RGBA=6, NVCV_U8=1, chunky layout=0, GPU memory=1.
+-    if (!vfx_check(log, r->create("VideoSuperRes", &c->effect), "CreateEffect") ||
+-        !vfx_check(log, r->alloc(&c->input, in_w, in_h, 6, 1, 0, 1, 32), "Alloc(input)") ||
+-        !vfx_check(log, r->alloc(&c->output, out_w, out_h, 6, 1, 0, 1, 32), "Alloc(output)") ||
++    if (!vfx_check(log, NGX_TRACE(log, "NvVFX_CreateEffect",
++                                 r->create("VideoSuperRes", &c->effect)), "CreateEffect") ||
++        !vfx_check(log, NGX_TRACE(log, "NvCVImage_Alloc_in",
++                                 r->alloc(&c->input, in_w, in_h, 6, 1, 0, 1, 32)), "Alloc(input)") ||
++        !vfx_check(log, NGX_TRACE(log, "NvCVImage_Alloc_out",
++                                 r->alloc(&c->output, out_w, out_h, 6, 1, 0, 1, 32)), "Alloc(output)") ||
+         !vfx_check(log, r->set_u32(c->effect, "QualityLevel", quality), "QualityLevel") ||
+         !vfx_check(log, r->set_image(c->effect, "SrcImage0", &c->input), "SrcImage0") ||
+         !vfx_check(log, r->set_image(c->effect, "DstImage0", &c->output), "DstImage0") ||
+-        !vfx_check(log, r->set_stream(c->effect, "CudaStream", stream), "CudaStream") ||
+-        !vfx_check(log, r->load(c->effect), "Load"))
++        !vfx_check(log, NGX_TRACE(log, "NvVFX_SetCudaStream",
++                                 r->set_stream(c->effect, "CudaStream", stream)), "CudaStream") ||
++        !vfx_check(log, NGX_TRACE(log, "NvVFX_Load", r->load(c->effect)), "Load"))
+         return false;
+     mp_info(log, "VSR: VideoSuperRes %dx%d -> %dx%d, quality=%d\n",
+             in_w, in_h, out_w, out_h, quality);
+@@ -151,7 +155,8 @@ bool vsr_init(struct vsr_context *c, struct vsr_runtime *r,
+ }
+
+ bool vsr_process(struct vsr_context *c, struct vsr_runtime *r,
+-                 struct mp_log *log)
++                 struct mp_log *log, bool first_frame)
+ {
+-    return vfx_check(log, r->run(c->effect, 0), "Run");
++    return vfx_check(log, NGX_TRACE_IF(first_frame, log, "NvVFX_Run",
++                                      r->run(c->effect, 0)), "Run");
+ }
+diff --git a/video/ngx_trace.h b/video/ngx_trace.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..df6999feeab3c9386f693a3b4a22cd4c4cdeb313
+--- /dev/null
++++ b/video/ngx_trace.h
+@@ -0,0 +1,116 @@
++#pragma once
++
++#include "config.h"
++
++#if HAVE_NVVFX_VSR
++#include <errno.h>
++#include <inttypes.h>
++#include <stdio.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "common/common.h"
++#include "common/msg.h"
++#include "osdep/timer.h"
++
++// Host-memory mappings only. Match the production measurement's memfd filter.
++static inline void ngx_trace_snapshot(struct mp_log *log, const char *call,
++                                      const char *phase, int status)
++{
++    const char *enabled = getenv("MPV_NVVFX_TRACE_NGX");
++    if (!enabled || strcmp(enabled, "1"))
++        return;
++
++    int saved_errno = errno;
++    int64_t sample = mp_time_ns();
++    FILE *smaps = fopen("/proc/self/smaps", "r");
++    if (!smaps) {
++        mp_warn(log, "ngx-trace: cannot open /proc/self/smaps\n");
++        errno = saved_errno;
++        return;
++    }
++
++    struct ngx_inode {
++        char device[32];
++        unsigned long long inode;
++        const char *kind;
++        unsigned long rss, pss;
++    } *inodes = NULL, *current = NULL;
++    int count = 0;
++    unsigned long rss = 0, pss = 0;
++    char *line = NULL;
++    size_t capacity = 0;
++    while (getline(&line, &capacity, smaps) >= 0) {
++        int name_offset = 0;
++        char device[32];
++        unsigned long long inode;
++        unsigned long value;
++        if (sscanf(line, "%*[-0-9a-f] %*s %*s %31s %llu %n",
++                   device, &inode, &name_offset) == 2) {
++            current = NULL;
++            const char *name = line + name_offset;
++            if (!inode || !strcasestr(name, "memfd:") || !strcasestr(name, "ngx"))
++                continue;
++
++            int i = 0;
++            while (i < count && (inodes[i].inode != inode ||
++                                 strcmp(inodes[i].device, device)))
++                i++;
++            if (i == count) {
++                struct ngx_inode entry = {.inode = inode, .kind = "other"};
++                snprintf(entry.device, sizeof(entry.device), "%s", device);
++                if (strcasestr(name, "vsr"))
++                    entry.kind = "vsr";
++                else if (strcasestr(name, "truehdr"))
++                    entry.kind = "truehdr";
++                MP_TARRAY_APPEND(NULL, inodes, count, entry);
++            }
++            current = &inodes[i];
++        } else if (current && sscanf(line, "Rss: %lu kB", &value) == 1) {
++            current->rss += value;
++            rss += value;
++        } else if (current && sscanf(line, "Pss: %lu kB", &value) == 1) {
++            current->pss += value;
++            pss += value;
++        }
++    }
++
++    if (feof(smaps) && !ferror(smaps)) {
++        mp_info(log, "ngx-trace sample=%" PRId64 " call=%s phase=%s status=%d "
++                "inodes=%d rss_kib=%lu pss_kib=%lu\n",
++                sample, call, phase, status, count, rss, pss);
++        for (int i = 0; i < count; i++) {
++            const struct ngx_inode *entry = &inodes[i];
++            mp_info(log, "ngx-inode sample=%" PRId64 " device=%s inode=%llu "
++                    "kind=%s rss_kib=%lu pss_kib=%lu\n",
++                    sample, entry->device, entry->inode, entry->kind,
++                    entry->rss, entry->pss);
++        }
++    } else {
++        mp_warn(log, "ngx-trace: incomplete /proc/self/smaps read\n");
++    }
++    fclose(smaps);
++    free(line);
++    talloc_free(inodes);
++    errno = saved_errno;
++}
++
++static inline int ngx_trace_after(struct mp_log *log, const char *call, int status)
++{
++    ngx_trace_snapshot(log, call, "after", status);
++    return status;
++}
++
++#define NGX_TRACE(log, name, call) \
++    (ngx_trace_snapshot((log), (name), "before", 0), \
++     ngx_trace_after((log), (name), (call)))
++#define NGX_TRACE_VOID(log, name, call) \
++    (ngx_trace_snapshot((log), (name), "before", 0), (call), \
++     ngx_trace_snapshot((log), (name), "after", 0))
++#else
++#define NGX_TRACE(log, name, call) (call)
++#define NGX_TRACE_VOID(log, name, call) (call)
++#endif
++
++#define NGX_TRACE_IF(enabled, log, name, call) \
++    ((enabled) ? NGX_TRACE((log), (name), (call)) : (call))
+diff --git a/video/out/hwdec/hwdec_cuda.c b/video/out/hwdec/hwdec_cuda.c
+index 3995f4644d6351bd8d4a57aadbcef27489ed9a93..a4d2767737cd23353e63cb83f68e85c5d7d663aa 100644
+--- a/video/out/hwdec/hwdec_cuda.c
++++ b/video/out/hwdec/hwdec_cuda.c
+@@ -27,6 +27,7 @@
+
+ #include "config.h"
+ #include "hwdec_cuda.h"
++#include "video/ngx_trace.h"
+
+ #include <libavutil/hwcontext.h>
+ #include <libavutil/hwcontext_cuda.h>
+@@ -154,10 +155,12 @@ static void cuda_uninit(struct ra_hwdec *hw)
+     av_buffer_unref(&p->hwctx.av_device_ref);
+
+     if (p->decode_ctx && p->decode_ctx != p->display_ctx)
+-        CHECK_CU(cu->cuCtxDestroy(p->decode_ctx));
++        check_cu(hw, NGX_TRACE(hw->log, "cuCtxDestroy",
++                               cu->cuCtxDestroy(p->decode_ctx)), "cuCtxDestroy(decode_ctx)");
+
+     if (p->display_ctx)
+-        CHECK_CU(cu->cuCtxDestroy(p->display_ctx));
++        check_cu(hw, NGX_TRACE(hw->log, "cuCtxDestroy",
++                               cu->cuCtxDestroy(p->display_ctx)), "cuCtxDestroy(display_ctx)");
+
+     cuda_free_functions(&p->cu);
+ }
+diff --git a/video/out/hwdec/hwdec_cuda_vk.c b/video/out/hwdec/hwdec_cuda_vk.c
+index 6e642c75f2db38684140cc89bd788bf67eefe186..29ddfdc11969e7c795357026e65d194b300cdf50 100644
+--- a/video/out/hwdec/hwdec_cuda_vk.c
++++ b/video/out/hwdec/hwdec_cuda_vk.c
+@@ -26,6 +26,7 @@
+ #include <libplacebo/vulkan.h>
+
+ #include "osdep/io.h"
++#include "video/ngx_trace.h"
+
+ #if HAVE_WIN32_DESKTOP
+ #include <versionhelpers.h>
+@@ -338,7 +339,8 @@ static bool cuda_vk_init(const struct ra_hwdec *hw) {
+         return false;
+     }
+
+-    ret = CHECK_CU(cu->cuCtxCreate(&p->display_ctx, CU_CTX_SCHED_BLOCKING_SYNC,
+-                                   display_dev));
++    ret = check_cu(hw, NGX_TRACE(hw->log, "cuCtxCreate",
++                                cu->cuCtxCreate(&p->display_ctx, CU_CTX_SCHED_BLOCKING_SYNC,
++                                                display_dev)), "cuCtxCreate");
+     if (ret < 0)
+         return false;
