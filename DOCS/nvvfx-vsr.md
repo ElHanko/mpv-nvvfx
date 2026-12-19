@@ -17,11 +17,11 @@ cd mpv-nvvfx
 ```
 
 The NVIDIA runtime is not redistributed in this repository. `prepare.sh`
-downloads only NVIDIA VFX **0.2.0.0** from `https://pypi.nvidia.com`, without
+downloads only NVIDIA VFX **0.2.1.0** from `https://pypi.nvidia.com`, without
 installing the wheel or its dependencies. The exact wheel is
-`nvidia_vfx-0.2.0.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl`;
+`nvidia_vfx-0.2.1.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl`;
 its SHA256 must match
-`0252866a7b798a6f92c8543443d88f716e8c5bbc6a7ddd77a2754728dada9fa8`.
+`ade6f9191d43cf9d94d9e950cc11e38c3a790788f85b4565df8ceb578baf37e8`.
 A cached wheel is verified and reused; a checksum mismatch aborts preparation.
 The wheel extraction is limited to the shared and effect-specific libraries
 for VSR and TrueHDR listed under [Runtime loading](#runtime-loading).
@@ -94,7 +94,7 @@ Output dimensions are rounded to the nearest integer. The requested example
 configures 1280×720 → 2560×1440. Unsupported factors, including `auto` and
 `off`, fail. There is no automatic render-target scaling.
 
-Supported qualities use the same `VideoSuperRes` effect in NVIDIA VFX 0.2.0.0:
+Supported qualities use the `VideoSuperRes` effect in NVIDIA VFX 0.2.1.0:
 
 | Quality | QualityLevel |
 | --- | --- |
@@ -125,8 +125,8 @@ MPV_NVVFX_LIBDIR="$PWD/local/nvvfx/lib" \
 
 ## Optional RTX Video HDR (TrueHDR)
 
-If you prepared the runtime before TrueHDR support was added, run
-`./prepare.sh` again to extract its two libraries. The standard `./build.sh`
+When upgrading an older prepared runtime, rerun `./prepare.sh` to replace
+the libraries, including the two TrueHDR libraries. The standard `./build.sh`
 builds the filter with `-Dnvvfx-vsr=enabled`. Use NVDEC and gpu-next for
 playback with the filter.
 
@@ -155,7 +155,7 @@ receives its first supported SDR CUDA frame.
 `MPV_NVVFX_LIBDIR` is required and must point to the absolute directory
 containing the prepared NvVFX runtime. The loader rejects relative paths and
 looks for NvVFX exclusively in this directory. Both filters require the
-shared NVIDIA VFX 0.2.0.0 libraries below. The loader opens them in order
+shared NVIDIA VFX 0.2.1.0 libraries below. The loader opens them in order
 using absolute paths and `RTLD_NOW | RTLD_GLOBAL`.
 
 ```text
@@ -182,6 +182,10 @@ Each filter then loads its required pair of effect libraries in this order.
 | --- | --- | --- |
 | `vsr` | `libnvVFXVideoSuperRes.so` | `libnvidia-ngx-vsr.so.1.8.3` |
 | `truehdr` | `libnvidia-ngx-truehdr.so.1.2.3` | `libnvVFXTrueHDR.so` |
+
+The wheel still names the VSR backend `libnvidia-ngx-vsr.so.1.8.3`, although
+its ELF SONAME is `libnvidia-ngx-vsr.so.1.8.4`. Preparation and loading use
+the wheel filename.
 
 No TensorRT, libnvinfer or ONNX parser is required or loaded. The loader does
 not rely on wheel-specific RPATH entries, modify `LD_LIBRARY_PATH`, add system
@@ -266,7 +270,7 @@ Not ported: scale=auto, render-target/VOCTRL_GET_RENDER_TARGET_SIZE queries,
 X11/Wayland patches, hwup, RIFE, TensorRT-RIFE, frame interpolation,
 Qt/QML/libmpv frontend functions, RPC, browser integration, GUI, denoise mode,
 filter commands, screenshot/status plumbing, hot quality/output changes,
-random-data warmup or retirement queues. The NVIDIA VFX 0.2.0.0 loader has
+random-data warmup or retirement queues. The NVIDIA VFX loader has
 no TensorRT dependencies.
 
 ## Verification (2026-10-03, initial MVP before runtime provisioning)
@@ -296,16 +300,16 @@ Local build/test logs are in `test/nvvfx-vsr/*.log` and are Git-ignored.
 
 ## Remaining validation and limits
 
-NVIDIA VFX 0.2.0.0 retains NGX memfds across effect teardown on the tested
-Linux runtime. See the [NGX memory retention investigation](nvvfx-ngx-memory-retention.md)
-for the measured growth, discarded runtime-lifetime experiment and
-regression procedure.
+The previously tested NVIDIA VFX 0.2.0.0 retained NGX memfds across effect
+teardown. See the [NGX memory retention investigation](nvvfx-ngx-memory-retention.md)
+for the measured growth, discarded runtime-lifetime experiment and regression
+procedure. These measurements do not establish the behavior of 0.2.1.0.
 
-NVIDIA VFX 0.2.0.0 libraries are now present in `local/nvvfx/lib`.
-After the NVRTC builtins preload fix, the ten-second test video plays to EOF
-with `MPV_NVVFX_LIBDIR` set, `--vf='vsr:scale=2:quality=high'` and no
-`LD_LIBRARY_PATH`: NVDEC 1280×720 → VideoSuperRes (quality=3) → gpu-next/Vulkan
-2560×1440 CUDA/RGBA, exit 0. The exact `--vf='vsr=2=high'` spelling fails at
+With NVIDIA VFX 0.2.0.0 and the NVRTC builtins preload fix, the ten-second
+test video played to EOF with `MPV_NVVFX_LIBDIR` set,
+`--vf='vsr:scale=2:quality=high'` and no `LD_LIBRARY_PATH`: NVDEC 1280×720 →
+VideoSuperRes (quality=3) → gpu-next/Vulkan 2560×1440 CUDA/RGBA, exit 0.
+The exact `--vf='vsr=2=high'` spelling fails at
 option parsing in the current build; parsing is unchanged by this fix.
 Image correctness, P010, seeking/reconfiguration and performance have not
 been systematically validated.
@@ -315,5 +319,4 @@ channels, reducing P010 precision to eight bits. There is no HDR tone mapping or
 constant-luminance/Dolby Vision conversion. Each output dimension is limited
 to 8192; the actual runtime may impose narrower limits. Processing synchronizes
 once per frame and makes one GPU output copy for correct buffer ownership;
-performance tuning is outside this MVP. Runtime library naming matches the
-locally ELF-verified NVIDIA VFX 0.2.0.0 layout.
+performance tuning is outside this MVP.

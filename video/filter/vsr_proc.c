@@ -25,7 +25,7 @@ void vsr_runtime_unload(struct vsr_runtime *r)
 static bool load_directory(struct vsr_runtime *r, struct mp_log *log,
                            const char *dir, bool truehdr)
 {
-    // NVIDIA VFX 0.2.0.0: preload every dependency globally before consumers.
+    // NVIDIA VFX 0.2.1.0: preload every dependency globally before consumers.
     // Absolute paths avoid relying on the wheel-specific RPATH entries.
     const char *libs[] = {
         "libcudart-256e6409.so.12.9.79",

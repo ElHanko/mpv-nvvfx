@@ -3,8 +3,9 @@ set -euo pipefail
 
 ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 IMAGE="mpv-nvvfx-build:forky-cuda13.2"
-WHEEL="nvidia_vfx-0.2.0.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
-SHA256="0252866a7b798a6f92c8543443d88f716e8c5bbc6a7ddd77a2754728dada9fa8"
+WHEEL="nvidia_vfx-0.2.1.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl"
+SHA256="ade6f9191d43cf9d94d9e950cc11e38c3a790788f85b4565df8ceb578baf37e8"
+# Use the wheel filenames: the VSR backend still ends in .1.8.3 (SONAME .1.8.4).
 LIBRARIES=(
   libcudart-256e6409.so.12.9.79
   libnppc.so.12 libnppial.so.12 libnppicc.so.12 libnppidei.so.12
@@ -34,7 +35,7 @@ if ! docker image inspect "$IMAGE" >/dev/null 2>&1; then
   docker build -t "$IMAGE" -f "$ROOT_DIR/Dockerfile" "$ROOT_DIR"
 fi
 
-echo '=== NVIDIA VFX 0.2.0.0: Download, SHA256 und VSR-/TrueHDR-Extraktion ==='
+echo '=== NVIDIA VFX 0.2.1.0: Download, SHA256 und VSR-/TrueHDR-Extraktion ==='
 docker run --rm -i --user "$(id -u):$(id -g)" -e HOME=/tmp \
   -v "$ROOT_DIR/local:/runtime" "$IMAGE" \
   python3 - "$WHEEL" "$SHA256" "${LIBRARIES[@]}" <<'PY'
@@ -142,7 +143,7 @@ SH
 
 check_git_safety
 cat > "$ROOT_DIR/local/nvvfx/PREPARED.txt" <<EOF
-NVIDIA_VFX_VERSION=0.2.0.0
+NVIDIA_VFX_VERSION=0.2.1.0
 NVIDIA_VFX_WHEEL=$WHEEL
 NVIDIA_VFX_WHEEL_SHA256=$SHA256
 CUDA_VERSION=13.2

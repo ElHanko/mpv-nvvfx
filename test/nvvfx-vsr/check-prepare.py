@@ -16,7 +16,7 @@ ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = (ROOT / 'prepare.sh').read_text()
 PYTHON = compile(SCRIPT.split("<<'PY'\n", 1)[1].split('\nPY\n', 1)[0],
                  'prepare.sh (container Python)', 'exec')
-WHEEL = 'nvidia_vfx-0.2.0.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl'
+WHEEL = 'nvidia_vfx-0.2.1.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl'
 LIBRARIES = [
     'libcudart-256e6409.so.12.9.79',
     'libnppc.so.12', 'libnppial.so.12', 'libnppicc.so.12', 'libnppidei.so.12',
@@ -53,7 +53,8 @@ class PreparationTests(unittest.TestCase):
 
     def run_python(self, download=None):
         wheel_url = 'https://pypi.nvidia.com/packages/' + WHEEL
-        index = ('<a href="nvidia_vfx-newer.whl">newer</a>'
+        older_wheel = WHEEL.replace('0.2.1.0', '0.2.0.0')
+        index = (f'<a href="{older_wheel}">previous version</a>'
                  f'<a href="{wheel_url}#sha256=ignored">pinned</a>').encode()
 
         def urlopen(url, timeout):
