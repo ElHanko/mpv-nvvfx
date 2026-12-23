@@ -2,6 +2,7 @@
 set -euo pipefail
 
 cd /src
+mpv_source=/opt/mpv
 
 echo '=== Environment ==='
 gcc --version | head -n 1
@@ -23,7 +24,7 @@ rm -rf build
 
 echo '=== Configure mpv ==='
 
-meson setup build \
+meson setup build "$mpv_source" \
   --wrap-mode=nofallback \
   -Dgpl=true \
   -Dcplayer=true \
@@ -45,6 +46,10 @@ echo
 echo '=== Build mpv ==='
 
 ninja -C build
+
+# The host-side quality mapping test checks the source used by this build.
+mkdir -p build/test-inputs
+cp "$mpv_source/video/filter/vf_vsr.c" build/test-inputs/
 
 echo '=== Bundle and verify private libraries ==='
 mkdir -p build/lib

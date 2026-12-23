@@ -20,8 +20,8 @@ def build_image(target):
         "CUDA_REPOSITORY": cuda["apt_repository"],
         "CUDA_KEYRING_VERSION": cuda["keyring_version"],
     }
-    if target == "builder":
-        for component in ("libplacebo", "nv_codec_headers", "ffmpeg"):
+    if target == "mpv-builder":
+        for component in ("libplacebo", "nv_codec_headers", "ffmpeg", "mpv"):
             for key, value in sources[component].items():
                 values[f"{component.upper()}_{key.upper()}"] = value
 
@@ -58,7 +58,7 @@ def write_header(manifest, output):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest="command", required=True)
-    commands.add_parser("image").add_argument("target", choices=("toolchain", "builder"))
+    commands.add_parser("image").add_argument("target", choices=("toolchain", "mpv-builder"))
     header = commands.add_parser("header")
     header.add_argument("manifest", type=Path)
     header.add_argument("output", type=Path)

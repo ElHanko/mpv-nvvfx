@@ -61,14 +61,14 @@ across clients. Neither GPU measurement describes host memory.
 ## Process-wide runtime experiment
 
 The process-wide loader in vsr-player 0.8.2 prompted an experiment that kept
-the fork's VFX library handles open across filter teardown. Effect creation
+the filter's VFX library handles open across filter teardown. Effect creation
 and destruction continued at their existing boundaries. The experimental
 build and the first 24 switches of the production VSR baseline gave the same
 NGX result at every sample. NGX PSS rose from 14.05 to 351.37 MiB
 (+337.32 MiB) and inode count rose from 2 to 50. The random selections and
 total process memory differed between runs.
 
-The experiment was reverted. Keeping the fork's handles open did not change
+The experiment was reverted. Keeping the VFX handles open did not change
 the growth in either NGX metric. The comparison covers VSR alone.
 [Experimental run](nvvfx-ngx-memory-retention/measurements/runtime-pinned-vsr.csv)
 
@@ -182,11 +182,10 @@ effect with the documented `NvVFX_DestroyEffect()` before releasing its
 own image buffers, CUDA resources and library handles. The investigation
 found no misuse of the public VFX API. The retained original descriptors
 and ELF mappings belong to the NVIDIA runtime. The public VFX interface
-provides no supported way for the fork to request their release beyond its
+provides no supported way for the filter to request their release beyond its
 existing effect teardown. The NGX SDK shutdown documented for direct NGX
 clients operates on an SDK instance those clients own.
-[Filter teardown](../video/filter/vf_vsr.c)
-· [Effect teardown](../video/filter/vsr_proc.c)
+[Filter and effect teardown in the mpv integration patch](../patches/mpv/0001-add-nvvfx-vsr-and-truehdr.patch)
 · [VFX API reference](https://docs.nvidia.com/maxine/vfx/latest/API/Reference/VideoEffectsFunctions.html#nvvfx-destroyeffect)
 · [NGX programming guide](https://docs.nvidia.com/ngx/programming-guide/index.html#shutdown)
 
@@ -194,7 +193,7 @@ Reusing a loaded effect can reduce new initializations and slow or avoid
 the accumulation during reuse. It leaves the underlying release behavior
 unresolved. The investigation is closed for this runtime. Further
 attribution requires visibility into NVIDIA's shutdown and ownership
-state. The fork has no planned filter architecture change for this issue.
+state. No filter architecture change was planned as part of this investigation.
 
 ## Archived evidence
 

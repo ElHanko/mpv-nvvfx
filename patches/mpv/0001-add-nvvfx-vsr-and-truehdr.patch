@@ -1,0 +1,1300 @@
+Add NvVFX VSR and TrueHDR filters
+
+diff --git a/filters/user_filters.c b/filters/user_filters.c
+index ea7b69c990e76e4c7f7fd4a13a706f3342cfce59..b0162083db87363509b852ebb3b34182ee226ac5 100644
+--- a/filters/user_filters.c
++++ b/filters/user_filters.c
+@@ -82,6 +82,10 @@ const struct m_obj_list af_obj_list = {
+ // --vf option
+ 
+ const struct mp_user_filter_entry *vf_list[] = {
++#if HAVE_NVVFX_VSR
++    &vf_vsr,
++    &vf_truehdr,
++#endif
+     &vf_format,
+     &vf_lavfi,
+     &vf_lavfi_bridge,
+diff --git a/filters/user_filters.h b/filters/user_filters.h
+index f2c31ef66b094744b68663c28cdbfadcacab3ab9..11a3ebb09080496f81fecf07bf820055ffdff36c 100644
+--- a/filters/user_filters.h
++++ b/filters/user_filters.h
+@@ -39,3 +39,5 @@ extern const struct mp_user_filter_entry vf_d3d11vpp;
+ extern const struct mp_user_filter_entry vf_amf_frc;
+ extern const struct mp_user_filter_entry vf_fingerprint;
+ extern const struct mp_user_filter_entry vf_gpu;
++extern const struct mp_user_filter_entry vf_vsr;
++extern const struct mp_user_filter_entry vf_truehdr;
+diff --git a/meson.build b/meson.build
+index b15f31030627aaceaea0c536d168ddc628c5aa6c..5d75c153abe5ec46ff7a62a1e246fa80b2bda07f 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1420,6 +1420,22 @@ if features['cuda-interop'] and features['vulkan']
+     sources += files('video/out/hwdec/hwdec_cuda_vk.c')
+ endif
+ 
++nvvfx_vsr_opt = get_option('nvvfx-vsr').require(
++    get_option('gpl') and features['cuda-interop'] and features['libdl'] and host_machine.system() == 'linux',
++    error_message: 'nvvfx-vsr requires GPL, Linux, dlopen and CUDA interop!',
++)
++nvvfx_cuda = dependency('cuda', modules: ['nvrtc'], required: nvvfx_vsr_opt,
++                        include_type: 'system')
++features += {'nvvfx-vsr': nvvfx_cuda.found()}
++if features['nvvfx-vsr']
++    # Headers only: the driver, NVRTC and NvVFX are loaded on filter use.
++    dependencies += nvvfx_cuda.partial_dependency(compile_args: true, includes: true)
++    sources += files('video/filter/vf_vsr.c',
++                     'video/filter/vf_truehdr.c',
++                     'video/filter/vsr_proc.c',
++                     'video/filter/yuv_to_rgba.c')
++endif
++
+ android_media_ndk = get_option('android-media-ndk').require(
+     features['android'] and cc.has_header_symbol('media/NdkImageReader.h', 'AIMAGE_FORMAT_PRIVATE')
+ )
+diff --git a/meson.options b/meson.options
+index 32110828feb666b09f1b2bd1a08b3347018771cd..c496c22de26c84113e8b8137ff90eb876aba332e 100644
+--- a/meson.options
++++ b/meson.options
+@@ -1,5 +1,6 @@
+ # booleans
+ option('gpl', type: 'boolean', value: true, description: 'GPL (version 2 or later) build')
++option('nvvfx-vsr', type: 'feature', value: 'disabled', description: 'NVIDIA NvVFX fixed-scale CUDA video filter (GPLv2)')
+ option('cplayer', type: 'boolean', value: true, description: 'mpv CLI player')
+ option('libmpv', type: 'boolean', value: true, description: 'libmpv library')
+ option('build-date', type: 'boolean', value: true, description: 'include compile timestamp in binary')
+diff --git a/video/filter/cuda_shared.h b/video/filter/cuda_shared.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..3715ea08b6b3eb18f409332c7b41f2470f89862a
+--- /dev/null
++++ b/video/filter/cuda_shared.h
+@@ -0,0 +1,40 @@
++/*
++ * Derived from zhangmq/vsr-player, commit
++ * f7941984e29c687bf2e318646728f06ee5e5cd0a (same relative filename).
++ * Modified for mpv's fixed-scale NVDEC VSR filter; see DOCS/nvvfx-vsr.md.
++ * SPDX-License-Identifier: GPL-2.0-only
++ * Distributed under the GNU GPL version 2; see LICENSE.GPL.
++ */
++
++#pragma once
++
++#include <ffnvcodec/dynlink_loader.h>
++#include <libavutil/hwcontext.h>
++#include <libavutil/hwcontext_cuda.h>
++
++#include "common/msg.h"
++#include "common/common.h"
++#include "video/mp_image.h"
++
++// Borrow the decoder's context. No new device/context or host upload.
++static inline AVCUDADeviceContext *vsr_cuda_device(struct mp_image *img)
++{
++    if (img->imgfmt != IMGFMT_CUDA || !img->hwctx)
++        return NULL;
++    AVHWFramesContext *frames = (void *)img->hwctx->data;
++    if (frames->device_ctx->type != AV_HWDEVICE_TYPE_CUDA)
++        return NULL;
++    return frames->device_ctx->hwctx;
++}
++
++static inline bool vsr_cuda_check(struct mp_log *log, CudaFunctions *cu,
++                                  CUresult result, const char *operation)
++{
++    if (result == CUDA_SUCCESS)
++        return true;
++    const char *message = NULL;
++    cu->cuGetErrorString(result, &message);
++    mp_err(log, "VSR: %s failed (%d): %s\n", operation, result,
++           message ? message : "unknown CUDA error");
++    return false;
++}
+diff --git a/video/filter/vf_truehdr.c b/video/filter/vf_truehdr.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..f40dd452eab4cb0217d73a6b7cc08c433b39c494
+--- /dev/null
++++ b/video/filter/vf_truehdr.c
+@@ -0,0 +1,340 @@
++/*
++ * TrueHDR effect setup and RGB10A2 layout based on zhangmq/vsr-player,
++ * commit 7b41763e4ec9aa08294e9d355a4c40c7174889fd, vf_truehdr.c.
++ * SPDX-License-Identifier: GPL-2.0-only
++ */
++
++#include <libavutil/pixfmt.h>
++
++#include "common/msg.h"
++#include "filters/filter_internal.h"
++#include "filters/user_filters.h"
++#include "options/m_option.h"
++#include "video/fmt-conversion.h"
++#include "vsr_internal.h"
++#include "yuv_to_rgba.h"
++
++struct truehdr_opts {
++    int luminance;
++    int middle_gray;
++    int contrast;
++    int saturation;
++};
++
++struct priv {
++    struct truehdr_opts *opts;
++    struct vsr_runtime runtime;
++    CudaFunctions *cu;
++    AVBufferRef *input_frames;
++    CUcontext ctx;
++    CUstream stream;
++    CUevent ready;
++    struct yuv_to_rgba converter;
++    void *effect;
++    NvCVImage input, output;
++    struct mp_image_params params;
++    bool unavailable;
++};
++
++static bool cuda_ok(struct mp_filter *f, CudaFunctions *cu,
++                    CUresult result, const char *operation)
++{
++    if (result == CUDA_SUCCESS)
++        return true;
++    const char *message = NULL;
++    cu->cuGetErrorString(result, &message);
++    MP_WARN(f, "TrueHDR: %s failed (%d): %s\n", operation, result,
++            message ? message : "unknown CUDA error");
++    return false;
++}
++
++#define CUDA_OK(call) cuda_ok(f, p->cu, p->cu->call, #call)
++
++static bool vfx_ok(struct mp_filter *f, int result, const char *operation)
++{
++    if (!result)
++        return true;
++    MP_WARN(f, "TrueHDR: %s failed (NvVFX status %d).\n", operation, result);
++    return false;
++}
++
++#define VFX_OK(call) vfx_ok(f, p->runtime.call, #call)
++
++static void release_pipeline(struct mp_filter *f)
++{
++    struct priv *p = f->priv;
++    if (p->ctx) {
++        CUcontext previous;
++        // Keep the device and all handles intact so destroy can retry a failed push.
++        if (!CUDA_OK(cuCtxPushCurrent(p->ctx)))
++            return;
++        if (p->stream)
++            CUDA_OK(cuStreamSynchronize(p->stream));
++        if (p->effect)
++            p->runtime.destroy(p->effect);
++        if (p->input.pixels)
++            p->runtime.dealloc(&p->input);
++        if (p->output.pixels)
++            p->runtime.dealloc(&p->output);
++        yuv_to_rgba_destroy(&p->converter, p->cu);
++        if (p->ready)
++            CUDA_OK(cuEventDestroy(p->ready));
++        if (p->stream)
++            CUDA_OK(cuStreamDestroy(p->stream));
++        CUDA_OK(cuCtxPopCurrent(&previous));
++    }
++    p->effect = NULL;
++    p->input = (NvCVImage){0};
++    p->output = (NvCVImage){0};
++    p->stream = NULL;
++    p->ready = NULL;
++    p->ctx = NULL;
++    av_buffer_unref(&p->input_frames);
++}
++
++static bool configure(struct mp_filter *f, struct mp_image *input,
++                      enum yuv_matrix matrix)
++{
++    struct priv *p = f->priv;
++    struct truehdr_opts *o = p->opts;
++    int w = input->w, h = input->h;
++    bool rgba = input->params.hw_subfmt == IMGFMT_RGBA;
++    int depth = input->params.hw_subfmt == IMGFMT_P010 ? 16 : 8;
++    enum yuv_range range = input->params.repr.levels == PL_COLOR_LEVELS_FULL
++                         ? YUV_RANGE_FULL : YUV_RANGE_LIMITED;
++
++    // The effect uses the legacy default stream internally in SDK 1.3.
++    if (!CUDA_OK(cuStreamCreate(&p->stream, CU_STREAM_DEFAULT)) ||
++        !CUDA_OK(cuEventCreate(&p->ready, CU_EVENT_DISABLE_TIMING)) ||
++        (!rgba && !yuv_to_rgba_init(&p->converter, p->cu, f->log,
++                                   p->runtime.dir, depth, matrix, range)))
++        return false;
++
++    // Packed CUDA images: RGBA/U8 input, RGB10A2/P32 output.
++    if (!VFX_OK(create("TrueHDR", &p->effect)) || !p->effect ||
++        !VFX_OK(alloc(&p->input, w, h, 6, 1, 0, 1, 32)) ||
++        !VFX_OK(alloc(&p->output, w, h, 13, 11, 0, 1, 32)) ||
++        !VFX_OK(set_u32(p->effect, "Luminance", o->luminance)) ||
++        !VFX_OK(set_u32(p->effect, "MiddleGray", o->middle_gray)) ||
++        !VFX_OK(set_u32(p->effect, "Contrast", o->contrast)) ||
++        !VFX_OK(set_u32(p->effect, "Saturation", o->saturation)) ||
++        !VFX_OK(set_image(p->effect, "SrcImage0", &p->input)) ||
++        !VFX_OK(set_image(p->effect, "DstImage0", &p->output)) ||
++        !VFX_OK(set_stream(p->effect, "CudaStream", p->stream)) ||
++        !VFX_OK(load(p->effect)))
++        return false;
++
++    p->params = input->params;
++    MP_INFO(f, "TrueHDR: %dx%d SDR -> HDR10 (BT.2020/PQ, peak %d nits).\n",
++            w, h, o->luminance);
++    return true;
++}
++
++static bool upload_input(struct mp_filter *f, struct mp_image *input)
++{
++    struct priv *p = f->priv;
++    if (input->params.hw_subfmt != IMGFMT_RGBA) {
++        return yuv_to_rgba_convert(&p->converter, p->cu, f->log, input,
++                                   p->input.pixels, p->input.pitch, p->stream);
++    }
++
++    CUDA_MEMCPY2D copy = {
++        .srcMemoryType = CU_MEMORYTYPE_DEVICE,
++        .srcDevice = (CUdeviceptr)input->planes[0],
++        .srcPitch = input->stride[0],
++        .dstMemoryType = CU_MEMORYTYPE_DEVICE,
++        .dstDevice = (CUdeviceptr)p->input.pixels,
++        .dstPitch = p->input.pitch,
++        .WidthInBytes = (size_t)input->w * 4,
++        .Height = input->h,
++    };
++    return CUDA_OK(cuMemcpy2DAsync(&copy, p->stream));
++}
++
++static struct mp_image *convert(struct mp_filter *f, struct mp_image *input,
++                                AVCUDADeviceContext *device, enum yuv_matrix matrix)
++{
++    struct priv *p = f->priv;
++    CUcontext previous;
++    if (!CUDA_OK(cuCtxPushCurrent(p->ctx)))
++        return NULL;
++
++    struct mp_image *output = NULL;
++    if ((!p->effect && !configure(f, input, matrix)) ||
++        !CUDA_OK(cuEventRecord(p->ready, device->stream)) ||
++        !CUDA_OK(cuStreamWaitEvent(p->stream, p->ready, 0)) ||
++        !upload_input(f, input) ||
++        !VFX_OK(run(p->effect, 0)) ||
++        !CUDA_OK(cuStreamSynchronize(p->stream)))
++        goto done;
++
++    // Use a real packed RGB format for gpu-next's software-frame upload path.
++    // The current CUDA/Vulkan mapper expects byte-aligned channels per plane.
++    output = mp_image_alloc(pixfmt2imgfmt(AV_PIX_FMT_X2BGR10LE), input->w, input->h);
++    if (!output)
++        goto done;
++
++    CUDA_MEMCPY2D copy = {
++        .srcMemoryType = CU_MEMORYTYPE_DEVICE,
++        .srcDevice = (CUdeviceptr)p->output.pixels,
++        .srcPitch = p->output.pitch,
++        .dstMemoryType = CU_MEMORYTYPE_HOST,
++        .dstHost = output->planes[0],
++        .dstPitch = output->stride[0],
++        .WidthInBytes = (size_t)input->w * 4,
++        .Height = input->h,
++    };
++    // This synchronous readback also supports ordinary pageable mp_image memory.
++    if (!CUDA_OK(cuMemcpy2D(&copy))) {
++        talloc_free(output);
++        output = NULL;
++        goto done;
++    }
++
++    mp_image_copy_attributes(output, input);
++    av_buffer_unref(&output->icc_profile);
++    output->params.repr = (struct pl_color_repr){
++        .sys = PL_COLOR_SYSTEM_RGB,
++        .levels = PL_COLOR_LEVELS_FULL,
++    };
++    output->params.color = pl_color_space_hdr10;
++    output->params.color.hdr.max_luma = p->opts->luminance;
++    output->params.primaries_orig = output->params.color.primaries;
++    output->params.transfer_orig = output->params.color.transfer;
++    output->params.sys_orig = PL_COLOR_SYSTEM_RGB;
++    output->params.light = MP_CSP_LIGHT_DISPLAY;
++    output->params.chroma_location = PL_CHROMA_UNKNOWN;
++
++done:
++    // Even a partially submitted frame must finish before its input is released.
++    if (!output && p->stream)
++        CUDA_OK(cuStreamSynchronize(p->stream));
++    if (!CUDA_OK(cuCtxPopCurrent(&previous))) {
++        talloc_free(output);
++        output = NULL;
++    }
++    return output;
++}
++
++static void process(struct mp_filter *f)
++{
++    struct priv *p = f->priv;
++    if (!mp_pin_can_transfer_data(f->ppins[1], f->ppins[0]))
++        return;
++    struct mp_frame frame = mp_pin_out_read(f->ppins[0]);
++    if (frame.type != MP_FRAME_VIDEO || p->unavailable)
++        goto passthrough;
++
++    struct mp_image *input = frame.data;
++    // TrueHDR expects full-range Rec.709 SDR RGB. Conventional video SDR
++    // transfers are close to the gamma 2.2 assumed by the model.
++    enum pl_color_transfer transfer = input->params.color.transfer;
++    if (input->params.color.primaries != PL_COLOR_PRIM_BT_709 ||
++        (transfer != PL_COLOR_TRC_BT_1886 && transfer != PL_COLOR_TRC_SRGB &&
++         transfer != PL_COLOR_TRC_GAMMA22) ||
++        input->params.repr.sys == PL_COLOR_SYSTEM_DOLBYVISION)
++        goto passthrough;
++
++    AVCUDADeviceContext *device = vsr_cuda_device(input);
++    int format = input->params.hw_subfmt;
++    enum yuv_matrix matrix = YUV_MATRIX_BT709;
++    if (!device || !device->cuda_ctx || input->w <= 0 || input->h <= 0 ||
++        (format != IMGFMT_RGBA && format != IMGFMT_NV12 && format != IMGFMT_P010))
++        goto passthrough;
++    if (format != IMGFMT_RGBA) {
++        enum pl_color_system system = input->params.repr.sys;
++        if (system == PL_COLOR_SYSTEM_UNKNOWN)
++            system = mp_csp_guess_colorspace(input->w, input->h);
++        if (system == PL_COLOR_SYSTEM_BT_601)
++            matrix = YUV_MATRIX_BT601;
++        else if (system != PL_COLOR_SYSTEM_BT_709)
++            goto passthrough;
++    } else if (input->params.repr.levels != PL_COLOR_LEVELS_FULL) {
++        goto passthrough;
++    }
++
++    if (!p->cu && (cuda_load_functions(&p->cu, NULL) < 0 ||
++                   !truehdr_runtime_load(&p->runtime, f->log)))
++        goto fail;
++    if (p->ctx && (p->ctx != device->cuda_ctx ||
++        p->params.w != input->w || p->params.h != input->h ||
++        p->params.hw_subfmt != format ||
++        p->params.repr.sys != input->params.repr.sys ||
++        p->params.repr.levels != input->params.repr.levels)) {
++        release_pipeline(f);
++        if (p->ctx)
++            goto fail;
++    }
++    if (!p->ctx) {
++        p->input_frames = av_buffer_ref(input->hwctx);
++        if (!p->input_frames)
++            goto fail;
++        p->ctx = device->cuda_ctx;
++    }
++
++    struct mp_image *output = convert(f, input, device, matrix);
++    if (!output)
++        goto fail;
++    mp_frame_unref(&frame);
++    mp_pin_in_write(f->ppins[1], MAKE_FRAME(MP_FRAME_VIDEO, output));
++    return;
++
++fail:
++    p->unavailable = true;
++    release_pipeline(f);
++    MP_WARN(f, "TrueHDR: disabled after setup or processing failure; passing source through.\n");
++passthrough:
++    mp_pin_in_write(f->ppins[1], frame);
++}
++
++static void destroy(struct mp_filter *f)
++{
++    struct priv *p = f->priv;
++    release_pipeline(f);
++    av_buffer_unref(&p->input_frames);
++    vsr_runtime_unload(&p->runtime);
++    cuda_free_functions(&p->cu);
++}
++
++static const struct mp_filter_info filter = {
++    .name = "truehdr",
++    .priv_size = sizeof(struct priv),
++    .process = process,
++    .destroy = destroy,
++};
++
++static struct mp_filter *create(struct mp_filter *parent, void *options)
++{
++    struct mp_filter *f = mp_filter_create(parent, &filter);
++    if (!f) {
++        talloc_free(options);
++        return NULL;
++    }
++    struct priv *p = f->priv;
++    p->opts = talloc_steal(p, options);
++    mp_filter_add_pin(f, MP_PIN_IN, "in");
++    mp_filter_add_pin(f, MP_PIN_OUT, "out");
++    return f;
++}
++
++#define OPT_BASE_STRUCT struct truehdr_opts
++static const m_option_t options[] = {
++    {"luminance", OPT_INT(luminance), M_RANGE(400, 2000)},
++    {"middle-gray", OPT_INT(middle_gray), M_RANGE(10, 100)},
++    {"contrast", OPT_INT(contrast), M_RANGE(0, 200)},
++    {"saturation", OPT_INT(saturation), M_RANGE(0, 200)},
++    {0}
++};
++
++const struct mp_user_filter_entry vf_truehdr = {
++    .desc = {
++        .name = "truehdr",
++        .description = "NVIDIA NvVFX TrueHDR SDR to HDR10",
++        .priv_size = sizeof(struct truehdr_opts),
++        .priv_defaults = &(const struct truehdr_opts){
++            .luminance = 650, .middle_gray = 50, .contrast = 100, .saturation = 100,
++        },
++        .options = options,
++    },
++    .create = create,
++};
+diff --git a/video/filter/vf_vsr.c b/video/filter/vf_vsr.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..7fe601693f1172f5b46b2b3e9b481cbf18feb95a
+--- /dev/null
++++ b/video/filter/vf_vsr.c
+@@ -0,0 +1,331 @@
++/*
++ * Derived from zhangmq/vsr-player, commit
++ * f7941984e29c687bf2e318646728f06ee5e5cd0a (same relative filename).
++ * Modified for mpv's fixed-scale NVDEC VSR filter; see DOCS/nvvfx-vsr.md.
++ * SPDX-License-Identifier: GPL-2.0-only
++ * Distributed under the GNU GPL version 2; see LICENSE.GPL.
++ */
++
++#include "vsr_internal.h"
++#include "yuv_to_rgba.h"
++
++#include <math.h>
++#include <libavutil/frame.h>
++#include <libavutil/rational.h>
++
++#include "filters/filter.h"
++#include "filters/filter_internal.h"
++#include "filters/user_filters.h"
++#include "options/m_option.h"
++
++struct vsr_opts {
++    double scale;
++    int quality;
++};
++
++struct priv {
++    struct vsr_opts *opts;
++    struct vsr_runtime runtime;
++    CudaFunctions *cu;
++    CUcontext ctx;
++    CUstream stream;
++    CUevent decoded;
++    AVBufferRef *input_frames;
++    AVBufferRef *output_frames;
++    struct vsr_context vsr;
++    struct yuv_to_rgba converter;
++    struct mp_image_params input_params;
++    bool configured;
++    bool warmup_pending;
++};
++
++#define CUDA_CHECK(f, expression) \
++    vsr_cuda_check((f)->log, p->cu, (expression), #expression)
++
++static void release_pipeline(struct mp_filter *f)
++{
++    struct priv *p = f->priv;
++    if (p->ctx) {
++        CUcontext dummy;
++        if (CUDA_CHECK(f, p->cu->cuCtxPushCurrent(p->ctx))) {
++            // Wait only for our own work, never the VO's stream/default context.
++            if (p->stream)
++                CUDA_CHECK(f, p->cu->cuStreamSynchronize(p->stream));
++            vsr_destroy(&p->vsr, &p->runtime);
++            yuv_to_rgba_destroy(&p->converter, p->cu);
++            if (p->decoded)
++                CUDA_CHECK(f, p->cu->cuEventDestroy(p->decoded));
++            if (p->stream)
++                CUDA_CHECK(f, p->cu->cuStreamDestroy(p->stream));
++            CUDA_CHECK(f, p->cu->cuCtxPopCurrent(&dummy));
++        }
++    }
++    av_buffer_unref(&p->output_frames);
++    // Release last: output frame contexts independently hold the same device.
++    av_buffer_unref(&p->input_frames);
++    p->ctx = NULL;
++    p->stream = NULL;
++    p->decoded = NULL;
++    p->configured = false;
++    p->warmup_pending = false;
++}
++
++static bool configure(struct mp_filter *f, struct mp_image *input,
++                       int out_w, int out_h, enum yuv_matrix matrix,
++                       enum yuv_range range)
++{
++    struct priv *p = f->priv;
++    if (!CUDA_CHECK(f, p->cu->cuStreamCreate(&p->stream, CU_STREAM_DEFAULT)) ||
++        !CUDA_CHECK(f, p->cu->cuEventCreate(&p->decoded, CU_EVENT_DISABLE_TIMING)))
++        return false;
++
++    AVHWFramesContext *source = (void *)p->input_frames->data;
++    p->output_frames = av_hwframe_ctx_alloc(source->device_ref);
++    if (!p->output_frames)
++        return false;
++    AVHWFramesContext *frames = (void *)p->output_frames->data;
++    frames->format = AV_PIX_FMT_CUDA;
++    frames->sw_format = AV_PIX_FMT_RGBA;
++    frames->width = out_w;
++    frames->height = out_h;
++    int result = av_hwframe_ctx_init(p->output_frames);
++    if (result < 0) {
++        MP_ERR(f, "VSR: cannot initialize CUDA/RGBA output frames (%d).\n", result);
++        return false;
++    }
++    int bit_depth = input->params.hw_subfmt == IMGFMT_NV12 ? 8 : 16;
++    if (!yuv_to_rgba_init(&p->converter, p->cu, f->log, p->runtime.dir,
++                          bit_depth, matrix, range) ||
++        !vsr_init(&p->vsr, &p->runtime, f->log, input->w, input->h,
++                  out_w, out_h, p->opts->quality, p->stream))
++        return false;
++    p->input_params = input->params;
++    p->configured = true;
++    p->warmup_pending = true;
++    return true;
++}
++
++static void process(struct mp_filter *f)
++{
++    struct priv *p = f->priv;
++    if (!mp_pin_can_transfer_data(f->ppins[1], f->ppins[0]))
++        return;
++    struct mp_frame frame = mp_pin_out_read(f->ppins[0]);
++    if (mp_frame_is_signaling(frame)) {
++        mp_pin_in_write(f->ppins[1], frame);
++        return;
++    }
++    if (frame.type != MP_FRAME_VIDEO)
++        goto fail;
++
++    struct mp_image *input = frame.data;
++    AVCUDADeviceContext *device = vsr_cuda_device(input);
++    if (!device || (input->params.hw_subfmt != IMGFMT_NV12 &&
++                    input->params.hw_subfmt != IMGFMT_P010)) {
++        MP_ERR(f, "VSR: requires CUDA NV12/P010 frames; use --hwdec=nvdec "
++               "with --vo=gpu-next and CUDA interop.\n");
++        goto fail;
++    }
++    int out_w = lrint(input->w * p->opts->scale);
++    int out_h = lrint(input->h * p->opts->scale);
++    if (out_w <= 0 || out_h <= 0 || out_w > 8192 || out_h > 8192) {
++        MP_ERR(f, "VSR: scaled dimensions %dx%d exceed the MVP limit (8192).\n",
++               out_w, out_h);
++        goto fail;
++    }
++
++    enum pl_color_system system = input->params.repr.sys;
++    if (system == PL_COLOR_SYSTEM_UNKNOWN)
++        system = mp_csp_guess_colorspace(input->w, input->h);
++    enum yuv_matrix matrix;
++    switch (system) {
++    case PL_COLOR_SYSTEM_BT_601: matrix = YUV_MATRIX_BT601; break;
++    case PL_COLOR_SYSTEM_BT_709: matrix = YUV_MATRIX_BT709; break;
++    case PL_COLOR_SYSTEM_BT_2020_NC: matrix = YUV_MATRIX_BT2020; break;
++    default:
++        MP_ERR(f, "VSR: unsupported YUV color system %d.\n", system);
++        goto fail;
++    }
++    enum yuv_range range = input->params.repr.levels == PL_COLOR_LEVELS_FULL ?
++                            YUV_RANGE_FULL : YUV_RANGE_LIMITED;
++
++    if (p->ctx && (p->ctx != device->cuda_ctx ||
++        p->input_params.w != input->w || p->input_params.h != input->h ||
++        p->input_params.hw_subfmt != input->params.hw_subfmt ||
++        p->input_params.repr.sys != input->params.repr.sys ||
++        p->input_params.repr.levels != input->params.repr.levels))
++        release_pipeline(f);
++    if (!p->ctx) {
++        p->input_frames = av_buffer_ref(input->hwctx);
++        if (!p->input_frames)
++            goto fail;
++        p->ctx = device->cuda_ctx;
++    }
++    CUcontext dummy;
++    if (!CUDA_CHECK(f, p->cu->cuCtxPushCurrent(p->ctx)))
++        goto fail;
++
++    struct mp_image *output = NULL;
++    AVFrame *avframe = NULL;
++    if (!p->configured && !configure(f, input, out_w, out_h, matrix, range))
++        goto cuda_fail;
++    // NVDEC may still be copying its planes. Order our reads after that work.
++    if (!CUDA_CHECK(f, p->cu->cuEventRecord(p->decoded, device->stream)) ||
++        !CUDA_CHECK(f, p->cu->cuStreamWaitEvent(p->stream, p->decoded, 0)) ||
++        !yuv_to_rgba_convert(&p->converter, p->cu, f->log, input,
++                             p->vsr.input.pixels, p->vsr.input.pitch, p->stream))
++        goto cuda_fail;
++
++    // NvVFX vor dem ersten sichtbaren Frame vorwaermen.
++    if (p->warmup_pending) {
++        for (int i = 0; i < 2; i++) {
++            if (!vsr_process(&p->vsr, &p->runtime, f->log))
++                goto cuda_fail;
++        }
++        p->warmup_pending = false;
++    }
++
++    if (!vsr_process(&p->vsr, &p->runtime, f->log))
++        goto cuda_fail;
++
++    avframe = av_frame_alloc();
++    if (!avframe || av_hwframe_get_buffer(p->output_frames, avframe, 0) < 0) {
++        MP_ERR(f, "VSR: cannot allocate CUDA/RGBA output frame.\n");
++        goto cuda_fail;
++    }
++    CUDA_MEMCPY2D copy = {
++        .srcMemoryType = CU_MEMORYTYPE_DEVICE,
++        .srcDevice = (CUdeviceptr)p->vsr.output.pixels,
++        .srcPitch = p->vsr.output.pitch,
++        .dstMemoryType = CU_MEMORYTYPE_DEVICE,
++        .dstDevice = (CUdeviceptr)avframe->data[0],
++        .dstPitch = avframe->linesize[0],
++        .WidthInBytes = (size_t)out_w * 4,
++        .Height = out_h,
++    };
++    if (!CUDA_CHECK(f, p->cu->cuMemcpy2DAsync(&copy, p->stream)) ||
++        !CUDA_CHECK(f, p->cu->cuStreamSynchronize(p->stream)))
++        goto cuda_fail;
++    // Finished GPU work before freeing the input or handing output to the VO.
++    // Each output owns its buffer; subsequent Run calls cannot overwrite it.
++    output = mp_image_from_av_frame(avframe);
++    av_frame_free(&avframe);
++    if (!output)
++        goto cuda_fail;
++    mp_image_copy_attributes(output, input);
++    output->params.repr = (struct pl_color_repr){
++        .sys = PL_COLOR_SYSTEM_RGB,
++        .levels = PL_COLOR_LEVELS_FULL,
++        .alpha = PL_ALPHA_INDEPENDENT,
++    };
++    output->params.sys_orig = PL_COLOR_SYSTEM_RGB;
++    output->params.chroma_location = PL_CHROMA_UNKNOWN;
++    struct mp_rect crop = input->params.crop;
++    output->params.crop = (struct mp_rect){
++        lrint(crop.x0 * (double)out_w / input->w),
++        lrint(crop.y0 * (double)out_h / input->h),
++        lrint(crop.x1 * (double)out_w / input->w),
++        lrint(crop.y1 * (double)out_h / input->h),
++    };
++    // Rounding noninteger output dimensions must not change display aspect.
++    AVRational par = {input->params.p_w, input->params.p_h};
++    if (par.num <= 0 || par.den <= 0)
++        par = (AVRational){1, 1};
++    par = av_mul_q(par, av_div_q((AVRational){input->w, input->h},
++                                 (AVRational){out_w, out_h}));
++    output->params.p_w = par.num;
++    output->params.p_h = par.den;
++    if (!CUDA_CHECK(f, p->cu->cuCtxPopCurrent(&dummy))) {
++        talloc_free(output);
++        goto fail;
++    }
++    mp_frame_unref(&frame);
++    mp_pin_in_write(f->ppins[1], MAKE_FRAME(MP_FRAME_VIDEO, output));
++    return;
++
++cuda_fail:
++    // Preserve input/output memory until even partially submitted work ends.
++    if (p->stream)
++        CUDA_CHECK(f, p->cu->cuStreamSynchronize(p->stream));
++    av_frame_free(&avframe);
++    CUDA_CHECK(f, p->cu->cuCtxPopCurrent(&dummy));
++fail:
++    MP_ERR(f, "VSR: frame processing failed.\n");
++    release_pipeline(f);
++    mp_frame_unref(&frame);
++    mp_filter_internal_mark_failed(f);
++}
++
++static void destroy(struct mp_filter *f)
++{
++    struct priv *p = f->priv;
++    release_pipeline(f);
++    vsr_runtime_unload(&p->runtime);
++    cuda_free_functions(&p->cu);
++}
++
++static const struct mp_filter_info filter = {
++    .name = "vsr",
++    .priv_size = sizeof(struct priv),
++    .process = process,
++    // No reset callback: process() finishes GPU work and mpv clears the pins.
++    .destroy = destroy,
++};
++
++static struct mp_filter *create(struct mp_filter *parent, void *options)
++{
++    struct mp_filter *f = mp_filter_create(parent, &filter);
++    if (!f) {
++        talloc_free(options);
++        return NULL;
++    }
++    struct priv *p = f->priv;
++    p->opts = talloc_steal(p, options);
++    const double scales[] = {4.0 / 3, 1.5, 2, 3, 4};
++    bool valid = false;
++    for (int i = 0; i < MP_ARRAY_SIZE(scales); i++) {
++        if (fabs(p->opts->scale - scales[i]) < 0.000001) {
++            p->opts->scale = scales[i];
++            valid = true;
++            break;
++        }
++    }
++    if (!valid) {
++        MP_ERR(f, "VSR: scale must be 4/3 (1.333333), 1.5, 2, 3 or 4.\n");
++        goto fail;
++    }
++    // Check NvVFX before touching CUDA: missing runtimes fail without GPU work.
++    if (!vsr_runtime_load(&p->runtime, f->log))
++        goto fail;
++    if (cuda_load_functions(&p->cu, NULL) < 0) {
++        MP_ERR(f, "VSR: NVIDIA CUDA driver unavailable.\n");
++        goto fail;
++    }
++    mp_filter_add_pin(f, MP_PIN_IN, "in");
++    mp_filter_add_pin(f, MP_PIN_OUT, "out");
++    return f;
++fail:
++    talloc_free(f);
++    return NULL;
++}
++
++#define OPT_BASE_STRUCT struct vsr_opts
++static const m_option_t options[] = {
++    {"scale", OPT_DOUBLE(scale), M_RANGE(1.333332, 4)},
++    {"quality", OPT_CHOICE(quality, {"low", 1}, {"medium", 2},
++                           {"high", 3}, {"ultra", 4},
++                           {"highbitrate-low", 16}, {"highbitrate-medium", 17},
++                           {"highbitrate-high", 18}, {"highbitrate-ultra", 19})},
++    {0}
++};
++
++const struct mp_user_filter_entry vf_vsr = {
++    .desc = {
++        .name = "vsr",
++        .description = "NVIDIA NvVFX fixed-scale CUDA super resolution",
++        .priv_size = sizeof(struct vsr_opts),
++        .priv_defaults = &(const struct vsr_opts){.scale = 2, .quality = 3},
++        .options = options,
++    },
++    .create = create,
++};
+diff --git a/video/filter/vsr_internal.h b/video/filter/vsr_internal.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..301dc8e00dbe1d24bbe00dbf44eaf55e1a211c60
+--- /dev/null
++++ b/video/filter/vsr_internal.h
+@@ -0,0 +1,58 @@
++/*
++ * Derived from zhangmq/vsr-player, commit
++ * f7941984e29c687bf2e318646728f06ee5e5cd0a (same relative filename).
++ * Modified for mpv's fixed-scale NVDEC VSR filter; see DOCS/nvvfx-vsr.md.
++ * SPDX-License-Identifier: GPL-2.0-only
++ * Distributed under the GNU GPL version 2; see LICENSE.GPL.
++ */
++
++#pragma once
++
++#include <stdbool.h>
++#include "cuda_shared.h"
++
++// C ABI declarations derived from the reference, without SDK binaries/headers.
++typedef struct NvCVImage {
++    unsigned int width, height;
++    int pitch;
++    int pixelFormat, componentType;
++    unsigned char pixelBytes, componentBytes, numComponents;
++    unsigned char planar, gpuMem, colorspace;
++    void *pixels;
++    void *deletePtr;
++    void (*deleteProc)(void *);
++    unsigned long long bufferBytes;
++} NvCVImage;
++
++struct vsr_runtime {
++    void *libs[20];
++    int num_libs;
++    char *dir;
++    int (*create)(const char *, void **);
++    void (*destroy)(void *);
++    int (*set_u32)(void *, const char *, unsigned int);
++    int (*set_image)(void *, const char *, NvCVImage *);
++    int (*set_stream)(void *, const char *, CUstream);
++    int (*load)(void *);
++    int (*run)(void *, int);
++    int (*alloc)(NvCVImage *, unsigned int, unsigned int,
++                 int, int, int, int, unsigned int);
++    void (*dealloc)(NvCVImage *);
++};
++
++struct vsr_context {
++    void *effect;
++    NvCVImage input, output;
++    CUstream stream;
++};
++
++bool vsr_runtime_load(struct vsr_runtime *r, struct mp_log *log);
++bool truehdr_runtime_load(struct vsr_runtime *r, struct mp_log *log);
++void vsr_runtime_unload(struct vsr_runtime *r);
++bool vsr_init(struct vsr_context *c, struct vsr_runtime *r,
++              struct mp_log *log, int in_w, int in_h, int out_w, int out_h,
++              int quality, CUstream stream);
++bool vsr_process(struct vsr_context *c, struct vsr_runtime *r,
++                 struct mp_log *log);
++// Caller must make the borrowed CUDA context current and finish stream work.
++void vsr_destroy(struct vsr_context *c, struct vsr_runtime *r);
+diff --git a/video/filter/vsr_proc.c b/video/filter/vsr_proc.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..3014199952dd04ffffa808aaadd7e232c6442f5a
+--- /dev/null
++++ b/video/filter/vsr_proc.c
+@@ -0,0 +1,157 @@
++/*
++ * Derived from zhangmq/vsr-player, commit
++ * f7941984e29c687bf2e318646728f06ee5e5cd0a (same relative filename).
++ * Modified for mpv's fixed-scale NVDEC VSR filter; see DOCS/nvvfx-vsr.md.
++ * SPDX-License-Identifier: GPL-2.0-only
++ * Distributed under the GNU GPL version 2; see LICENSE.GPL.
++ */
++
++#include "vsr_internal.h"
++
++#include <dlfcn.h>
++#include <stdlib.h>
++#include <string.h>
++
++#include "mpv_talloc.h"
++
++void vsr_runtime_unload(struct vsr_runtime *r)
++{
++    for (int i = r->num_libs - 1; i >= 0; i--)
++        dlclose(r->libs[i]);
++    talloc_free(r->dir);
++    *r = (struct vsr_runtime){0};
++}
++
++static bool load_directory(struct vsr_runtime *r, struct mp_log *log,
++                           const char *dir, bool truehdr)
++{
++    // NVIDIA VFX 0.2.0.0: preload every dependency globally before consumers.
++    // Absolute paths avoid relying on the wheel-specific RPATH entries.
++    const char *libs[] = {
++        "libcudart-256e6409.so.12.9.79",
++        "libnppc.so.12", "libnppial.so.12", "libnppicc.so.12", "libnppidei.so.12",
++        "libnppif.so.12", "libnppig.so.12", "libnppim.so.12", "libnppist.so.12",
++        "libnppitc.so.12", "libcudnn.so.9", "libNVCVImage.so",
++        "libnvngxruntime.so", "libVideoFXLocal.so", "libVideoFX.so",
++        truehdr ? "libnvidia-ngx-truehdr.so.1.2.3" : "libnvVFXVideoSuperRes.so",
++        truehdr ? "libnvVFXTrueHDR.so" : "libnvidia-ngx-vsr.so.1.8.3",
++    };
++    void *image_lib = NULL, *vfx_lib = NULL;
++    for (int i = 0; i < MP_ARRAY_SIZE(libs); i++) {
++        char *path = talloc_asprintf(NULL, "%s/%s", dir, libs[i]);
++        void *handle = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
++        if (!handle) {
++            mp_warn(log, "VSR: cannot load %s (%s): %s\n",
++                    libs[i], path, dlerror());
++            talloc_free(path);
++            goto fail;
++        }
++        talloc_free(path);
++        r->libs[r->num_libs++] = handle;
++        if (!strcmp(libs[i], "libNVCVImage.so"))
++            image_lib = handle;
++        if (!strcmp(libs[i], "libVideoFX.so"))
++            vfx_lib = handle;
++    }
++
++#define SYM(field, lib, name) do { \
++    *(void **)(&r->field) = dlsym(lib, name); \
++    if (!r->field) { \
++        mp_warn(log, "VSR: missing %s in %s: %s\n", name, dir, dlerror()); \
++        goto fail; \
++    } \
++} while (0)
++    SYM(create, vfx_lib, "NvVFX_CreateEffect");
++    SYM(destroy, vfx_lib, "NvVFX_DestroyEffect");
++    SYM(set_u32, vfx_lib, "NvVFX_SetU32");
++    SYM(set_image, vfx_lib, "NvVFX_SetImage");
++    SYM(set_stream, vfx_lib, "NvVFX_SetCudaStream");
++    SYM(load, vfx_lib, "NvVFX_Load");
++    SYM(run, vfx_lib, "NvVFX_Run");
++    SYM(alloc, image_lib, "NvCVImage_Alloc");
++    SYM(dealloc, image_lib, "NvCVImage_Dealloc");
++#undef SYM
++    r->dir = talloc_strdup(NULL, dir);
++    return true;
++fail:
++    vsr_runtime_unload(r);
++    return false;
++}
++
++static bool runtime_load(struct vsr_runtime *r, struct mp_log *log, bool truehdr)
++{
++    const char *dir = getenv("MPV_NVVFX_LIBDIR");
++    if (!dir || !dir[0]) {
++        mp_err(log, "VSR: MPV_NVVFX_LIBDIR is required and must point to an "
++               "absolute directory containing the NvVFX runtime.\n");
++        return false;
++    }
++    if (dir[0] != '/') {
++        mp_err(log, "VSR: MPV_NVVFX_LIBDIR must be an absolute path; "
++               "current-directory library lookup is disabled.\n");
++        return false;
++    }
++    if (load_directory(r, log, dir, truehdr))
++        return true;
++
++    mp_err(log, "VSR: NvVFX runtime unavailable in %s. Check that the "
++           "directory contains the matching runtime and dependencies.\n",
++           dir);
++    return false;
++}
++
++bool vsr_runtime_load(struct vsr_runtime *r, struct mp_log *log)
++{
++    return runtime_load(r, log, false);
++}
++
++bool truehdr_runtime_load(struct vsr_runtime *r, struct mp_log *log)
++{
++    return runtime_load(r, log, true);
++}
++
++static bool vfx_check(struct mp_log *log, int status, const char *operation)
++{
++    if (!status)
++        return true;
++    mp_err(log, "VSR: NvVFX %s failed (status %d). Check runtime, models "
++           "and GPU compatibility.\n", operation, status);
++    return false;
++}
++
++void vsr_destroy(struct vsr_context *c, struct vsr_runtime *r)
++{
++    if (c->effect)
++        r->destroy(c->effect);
++    if (c->input.pixels)
++        r->dealloc(&c->input);
++    if (c->output.pixels)
++        r->dealloc(&c->output);
++    *c = (struct vsr_context){0};
++}
++
++bool vsr_init(struct vsr_context *c, struct vsr_runtime *r,
++              struct mp_log *log, int in_w, int in_h, int out_w, int out_h,
++              int quality, CUstream stream)
++{
++    c->stream = stream;
++    // NVCV_RGBA=6, NVCV_U8=1, chunky layout=0, GPU memory=1.
++    if (!vfx_check(log, r->create("VideoSuperRes", &c->effect), "CreateEffect") ||
++        !vfx_check(log, r->alloc(&c->input, in_w, in_h, 6, 1, 0, 1, 32), "Alloc(input)") ||
++        !vfx_check(log, r->alloc(&c->output, out_w, out_h, 6, 1, 0, 1, 32), "Alloc(output)") ||
++        !vfx_check(log, r->set_u32(c->effect, "QualityLevel", quality), "QualityLevel") ||
++        !vfx_check(log, r->set_image(c->effect, "SrcImage0", &c->input), "SrcImage0") ||
++        !vfx_check(log, r->set_image(c->effect, "DstImage0", &c->output), "DstImage0") ||
++        !vfx_check(log, r->set_stream(c->effect, "CudaStream", stream), "CudaStream") ||
++        !vfx_check(log, r->load(c->effect), "Load"))
++        return false;
++    mp_info(log, "VSR: VideoSuperRes %dx%d -> %dx%d, quality=%d\n",
++            in_w, in_h, out_w, out_h, quality);
++    return true;
++}
++
++bool vsr_process(struct vsr_context *c, struct vsr_runtime *r,
++                 struct mp_log *log)
++{
++    return vfx_check(log, r->run(c->effect, 0), "Run");
++}
+diff --git a/video/filter/yuv_to_rgba.c b/video/filter/yuv_to_rgba.c
+new file mode 100644
+index 0000000000000000000000000000000000000000..6d80635147a85d0593df30dea538c2e06ff10b6a
+--- /dev/null
++++ b/video/filter/yuv_to_rgba.c
+@@ -0,0 +1,232 @@
++/*
++ * Derived from zhangmq/vsr-player, commit
++ * f7941984e29c687bf2e318646728f06ee5e5cd0a (same relative filename).
++ * Modified for mpv's fixed-scale NVDEC VSR filter; see DOCS/nvvfx-vsr.md.
++ * SPDX-License-Identifier: GPL-2.0-only
++ * Distributed under the GNU GPL version 2; see LICENSE.GPL.
++ */
++
++#include "yuv_to_rgba.h"
++
++#include <dlfcn.h>
++#include <nvrtc.h>
++#include <stdlib.h>
++#include <stdio.h>
++
++#include "common/msg.h"
++
++static const char *kKernelSrc =
++"extern \"C\" __global__ void yuv_to_rgba_u8(\n"
++"    const unsigned char* __restrict__ y_plane,\n"
++"    int y_pitch,\n"
++"    const unsigned char* __restrict__ uv_plane,\n"
++"    int uv_pitch,\n"
++"    unsigned char* __restrict__ rgba_output,\n"
++"    int rgba_pitch,\n"
++"    int width,\n"
++"    int height)\n"
++"{\n"
++"    int x = blockIdx.x * blockDim.x + threadIdx.x;\n"
++"    int y = blockIdx.y * blockDim.y + threadIdx.y;\n"
++"    if (x >= width || y >= height) return;\n"
++"\n"
++"    float Y, U, V;\n"
++"    if (BIT_DEPTH <= 8) {\n"
++"        Y = (float)y_plane[(unsigned long long)y * y_pitch + x];\n"
++"    } else {\n"
++"        const unsigned short* y16 = (const unsigned short*)y_plane;\n"
++"        Y = (float)y16[(unsigned long long)y * y_pitch / 2 + x];\n"
++"    }\n"
++"\n"
++"    int uv_x = x & ~1;\n"
++"    int uv_y = y / 2;\n"
++"    if (BIT_DEPTH <= 8) {\n"
++"        U = (float)uv_plane[(unsigned long long)uv_y * uv_pitch + uv_x];\n"
++"        V = (float)uv_plane[(unsigned long long)uv_y * uv_pitch + uv_x + 1];\n"
++"    } else {\n"
++"        const unsigned short* uv16 = (const unsigned short*)uv_plane;\n"
++"        unsigned long long idx = (unsigned long long)uv_y * (uv_pitch / 2) + uv_x;\n"
++"        U = (float)uv16[idx];\n"
++"        V = (float)uv16[idx + 1];\n"
++"    }\n"
++"\n"
++"    float unit = (BIT_DEPTH <= 8) ? 1.0f : 256.0f;\n"
++"    float maximum = (BIT_DEPTH <= 8) ? 255.0f : 65535.0f;\n"
++"    if (YUV_RANGE_LIMITED) {\n"
++"        Y = (Y - 16.0f * unit) / (219.0f * unit);\n"
++"        U = (U - 128.0f * unit) / (224.0f * unit);\n"
++"        V = (V - 128.0f * unit) / (224.0f * unit);\n"
++"    } else {\n"
++"        Y /= maximum;\n"
++"        U = (U - 128.0f * unit) / maximum;\n"
++"        V = (V - 128.0f * unit) / maximum;\n"
++"    }\n"
++"\n"
++"    float r = __saturatef(Y + K_RV * V);\n"
++"    float g = __saturatef(Y - K_GU * U - K_GV * V);\n"
++"    float b = __saturatef(Y + K_BU * U);\n"
++"\n"
++"    unsigned long long out_idx = (unsigned long long)y * rgba_pitch + x * 4;\n"
++"    rgba_output[out_idx + 0] = (unsigned char)(r * 255.0f + 0.5f);\n"
++"    rgba_output[out_idx + 1] = (unsigned char)(g * 255.0f + 0.5f);\n"
++"    rgba_output[out_idx + 2] = (unsigned char)(b * 255.0f + 0.5f);\n"
++"    rgba_output[out_idx + 3] = 255;\n"
++"}\n";
++
++// ── Matrix coefficient helpers ─────────────────────────────────────────
++
++static void get_matrix_defines(enum yuv_matrix m,
++                                const char **k_rv, const char **k_gu,
++                                const char **k_gv, const char **k_bu)
++{
++    // Kr + Kg + Kb = 1.0 for all matrices, coefficients pre-computed:
++    // K_RV = 2*(1-Kr), K_GU = 2*(1-Kb)*Kb/Kg, K_GV = 2*(1-Kr)*Kr/Kg, K_BU = 2*(1-Kb)
++    static const char *rv_601 = "1.402f",  *gu_601 = "0.34414f";
++    static const char *gv_601 = "0.71414f", *bu_601 = "1.772f";
++    static const char *rv_709 = "1.5748f",  *gu_709 = "0.18732f";
++    static const char *gv_709 = "0.46812f", *bu_709 = "1.8556f";
++    static const char *rv_2020 = "1.4746f",  *gu_2020 = "0.16455f";
++    static const char *gv_2020 = "0.57135f", *bu_2020 = "1.8814f";
++
++    switch (m) {
++    case YUV_MATRIX_BT709:
++        *k_rv = rv_709; *k_gu = gu_709; *k_gv = gv_709; *k_bu = bu_709; break;
++    case YUV_MATRIX_BT2020:
++        *k_rv = rv_2020; *k_gu = gu_2020; *k_gv = gv_2020; *k_bu = bu_2020; break;
++    default:
++        *k_rv = rv_601; *k_gu = gu_601; *k_gv = gv_601; *k_bu = bu_601; break;
++    }
++}
++
++// NVRTC is optional at mpv startup, just like NvVFX. Prefer the runtime bundle,
++// then the system loader's versioned toolkit library (no toolkit rpath).
++bool yuv_to_rgba_init(struct yuv_to_rgba *c, CudaFunctions *cu,
++                      struct mp_log *log, const char *runtime_dir,
++                      int bit_depth, enum yuv_matrix matrix, enum yuv_range range)
++{
++    // Its SONAME matches NVRTC's internal dlopen name, so preload by absolute
++    // path and keep it visible/alive until NVRTC has finished using it.
++    const char *builtins_name = "libnvrtc-builtins.so.13.2";
++    char *path = talloc_asprintf(NULL, "%s/%s", runtime_dir, builtins_name);
++    void *builtins = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
++    if (!builtins) {
++        mp_err(log, "VSR: cannot preload %s (%s): %s\n",
++               builtins_name, path, dlerror());
++        talloc_free(path);
++        return false;
++    }
++    talloc_free(path);
++    path = talloc_asprintf(NULL, "%s/libnvrtc.so.13", runtime_dir);
++    void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
++    talloc_free(path);
++    if (!lib)
++        lib = dlopen("libnvrtc.so.13", RTLD_NOW | RTLD_LOCAL);
++    if (!lib) {
++        mp_err(log, "VSR: NVRTC unavailable (libnvrtc.so.13): %s\n", dlerror());
++        dlclose(builtins);
++        return false;
++    }
++
++#define NVRTC_FUNCTIONS(F) \
++    F(nvrtcCreateProgram) F(nvrtcCompileProgram) F(nvrtcGetProgramLogSize) \
++    F(nvrtcGetProgramLog) F(nvrtcGetPTXSize) F(nvrtcGetPTX) \
++    F(nvrtcDestroyProgram) F(nvrtcGetErrorString)
++#define DECLARE(name) __typeof__(&name) p_##name = NULL;
++    NVRTC_FUNCTIONS(DECLARE)
++#undef DECLARE
++    nvrtcProgram prog = NULL;
++    char *ptx = NULL;
++    bool ok = false;
++#define LOAD(name) do { \
++    *(void **)(&p_##name) = dlsym(lib, #name); \
++    if (!p_##name) { \
++        mp_err(log, "VSR: missing NVRTC symbol %s: %s\n", #name, dlerror()); \
++        goto done; \
++    } \
++} while (0);
++    NVRTC_FUNCTIONS(LOAD)
++#undef LOAD
++#undef NVRTC_FUNCTIONS
++
++    CUdevice dev;
++    int major, minor;
++    if (!vsr_cuda_check(log, cu, cu->cuCtxGetDevice(&dev), "cuCtxGetDevice") ||
++        !vsr_cuda_check(log, cu, cu->cuDeviceComputeCapability(&major, &minor, dev),
++                        "cuDeviceComputeCapability"))
++        goto done;
++
++    const char *rv, *gu, *gv, *bu;
++    get_matrix_defines(matrix, &rv, &gu, &gv, &bu);
++    char arch[64], bd[32], rn[32], krv[64], kgu[64], kgv[64], kbu[64];
++    snprintf(arch, sizeof(arch), "--gpu-architecture=compute_%d%d", major, minor);
++    snprintf(bd, sizeof(bd), "-DBIT_DEPTH=%d", bit_depth);
++    snprintf(rn, sizeof(rn), "-DYUV_RANGE_LIMITED=%d", range == YUV_RANGE_LIMITED);
++    snprintf(krv, sizeof(krv), "-DK_RV=%s", rv);
++    snprintf(kgu, sizeof(kgu), "-DK_GU=%s", gu);
++    snprintf(kgv, sizeof(kgv), "-DK_GV=%s", gv);
++    snprintf(kbu, sizeof(kbu), "-DK_BU=%s", bu);
++    const char *options[] = {arch, "--use_fast_math", bd, rn, krv, kgu, kgv, kbu};
++
++    nvrtcResult result = p_nvrtcCreateProgram(&prog, kKernelSrc, "vsr_yuv.cu",
++                                              0, NULL, NULL);
++    if (result != NVRTC_SUCCESS) {
++        mp_err(log, "VSR: nvrtcCreateProgram: %s\n", p_nvrtcGetErrorString(result));
++        goto done;
++    }
++    result = p_nvrtcCompileProgram(prog, MP_ARRAY_SIZE(options), options);
++    if (result != NVRTC_SUCCESS) {
++        size_t size = 0;
++        p_nvrtcGetProgramLogSize(prog, &size);
++        char *message = talloc_zero_size(NULL, size + 1);
++        p_nvrtcGetProgramLog(prog, message);
++        mp_err(log, "VSR: NVRTC compile: %s\n%s\n",
++               p_nvrtcGetErrorString(result), message);
++        talloc_free(message);
++        goto done;
++    }
++    size_t size = 0;
++    result = p_nvrtcGetPTXSize(prog, &size);
++    if (result == NVRTC_SUCCESS) {
++        ptx = talloc_size(NULL, size);
++        result = p_nvrtcGetPTX(prog, ptx);
++    }
++    if (result != NVRTC_SUCCESS) {
++        mp_err(log, "VSR: NVRTC PTX retrieval: %s\n", p_nvrtcGetErrorString(result));
++        goto done;
++    }
++    if (!vsr_cuda_check(log, cu, cu->cuModuleLoadData(&c->module, ptx), "cuModuleLoadData") ||
++        !vsr_cuda_check(log, cu, cu->cuModuleGetFunction(&c->kernel, c->module,
++                         "yuv_to_rgba_u8"), "cuModuleGetFunction"))
++        goto done;
++    ok = true;
++done:
++    if (prog)
++        p_nvrtcDestroyProgram(&prog);
++    talloc_free(ptx);
++    dlclose(lib);
++    dlclose(builtins);
++    if (!ok)
++        yuv_to_rgba_destroy(c, cu);
++    return ok;
++}
++
++bool yuv_to_rgba_convert(struct yuv_to_rgba *c, CudaFunctions *cu,
++                         struct mp_log *log, struct mp_image *input,
++                         void *output, int output_pitch, CUstream stream)
++{
++    void *args[] = {
++        &input->planes[0], &input->stride[0],
++        &input->planes[1], &input->stride[1],
++        &output, &output_pitch, &input->w, &input->h,
++    };
++    return vsr_cuda_check(log, cu, cu->cuLaunchKernel(c->kernel,
++        (input->w + 15) / 16, (input->h + 15) / 16, 1,
++        16, 16, 1, 0, stream, args, NULL), "cuLaunchKernel");
++}
++
++void yuv_to_rgba_destroy(struct yuv_to_rgba *c, CudaFunctions *cu)
++{
++    if (c->module)
++        cu->cuModuleUnload(c->module);
++    *c = (struct yuv_to_rgba){0};
++}
+diff --git a/video/filter/yuv_to_rgba.h b/video/filter/yuv_to_rgba.h
+new file mode 100644
+index 0000000000000000000000000000000000000000..dfbd2bf8d3405230eacbe8b9e0b1c098532ab54a
+--- /dev/null
++++ b/video/filter/yuv_to_rgba.h
+@@ -0,0 +1,35 @@
++/*
++ * Derived from zhangmq/vsr-player, commit
++ * f7941984e29c687bf2e318646728f06ee5e5cd0a (same relative filename).
++ * Modified for mpv's fixed-scale NVDEC VSR filter; see DOCS/nvvfx-vsr.md.
++ * SPDX-License-Identifier: GPL-2.0-only
++ * Distributed under the GNU GPL version 2; see LICENSE.GPL.
++ */
++
++#pragma once
++
++#include "cuda_shared.h"
++
++enum yuv_matrix {
++    YUV_MATRIX_BT601,
++    YUV_MATRIX_BT709,
++    YUV_MATRIX_BT2020,
++};
++
++enum yuv_range {
++    YUV_RANGE_LIMITED,
++    YUV_RANGE_FULL,
++};
++
++struct yuv_to_rgba {
++    CUmodule module;
++    CUfunction kernel;
++};
++
++bool yuv_to_rgba_init(struct yuv_to_rgba *c, CudaFunctions *cu,
++                      struct mp_log *log, const char *runtime_dir,
++                      int bit_depth, enum yuv_matrix matrix, enum yuv_range range);
++bool yuv_to_rgba_convert(struct yuv_to_rgba *c, CudaFunctions *cu,
++                         struct mp_log *log, struct mp_image *input,
++                         void *output, int output_pitch, CUstream stream);
++void yuv_to_rgba_destroy(struct yuv_to_rgba *c, CudaFunctions *cu);

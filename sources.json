@@ -1,6 +1,11 @@
 {
   "base_image": "debian:forky-slim",
   "platform": "linux/amd64",
+  "mpv": {
+    "repository": "https://github.com/mpv-player/mpv.git",
+    "tag": "v0.42.0",
+    "commit": "b0841e8c4d156b8403dc1876c4cbd9011eb583f3"
+  },
   "cuda": {
     "version": "13.2",
     "apt_repository": "https://developer.download.nvidia.com/compute/cuda/repos/debian13/x86_64",

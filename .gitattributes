@@ -1,0 +1,2 @@
+# A blank context line in a Git patch consists of a single space.
+patches/mpv/*.patch text eol=lf whitespace=-blank-at-eol

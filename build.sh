@@ -3,7 +3,7 @@ set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 echo '=== Build Docker image ==='
-IMAGE="$(python3 "$ROOT/docker/sources.py" image builder)"
+IMAGE="$(python3 "$ROOT/docker/sources.py" image mpv-builder)"
 
 echo
 echo '=== Build mpv inside Docker ==='

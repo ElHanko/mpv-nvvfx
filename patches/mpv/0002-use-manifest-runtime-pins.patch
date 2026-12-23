@@ -1,0 +1,110 @@
+Generate NvVFX loader names from the source manifest
+
+diff --git a/meson.build b/meson.build
+index 5d75c153abe5ec46ff7a62a1e246fa80b2bda07f..05e3acaad2a0566dabf904b0fbd9d5b95a970d69 100644
+--- a/meson.build
++++ b/meson.build
+@@ -1430,6 +1430,11 @@ features += {'nvvfx-vsr': nvvfx_cuda.found()}
+ if features['nvvfx-vsr']
+     # Headers only: the driver, NVRTC and NvVFX are loaded on filter use.
+     dependencies += nvvfx_cuda.partial_dependency(compile_args: true, includes: true)
++    sources += custom_target('nvvfx-sources',
++        input: 'sources.json',
++        output: 'nvvfx_sources.h',
++        command: [python, files('docker/sources.py'), 'header', '@INPUT@', '@OUTPUT@'],
++    )
+     sources += files('video/filter/vf_vsr.c',
+                      'video/filter/vf_truehdr.c',
+                      'video/filter/vsr_proc.c',
+diff --git a/video/filter/vsr_internal.h b/video/filter/vsr_internal.h
+index 301dc8e00dbe1d24bbe00dbf44eaf55e1a211c60..3ab5d15d6b23739937369f394809a764bbf8cc50 100644
+--- a/video/filter/vsr_internal.h
++++ b/video/filter/vsr_internal.h
+@@ -10,6 +10,7 @@
+ 
+ #include <stdbool.h>
+ #include "cuda_shared.h"
++#include "nvvfx_sources.h"
+ 
+ // C ABI declarations derived from the reference, without SDK binaries/headers.
+ typedef struct NvCVImage {
+@@ -25,7 +26,7 @@ typedef struct NvCVImage {
+ } NvCVImage;
+ 
+ struct vsr_runtime {
+-    void *libs[20];
++    void *libs[NVVFX_LIBRARY_CAPACITY];
+     int num_libs;
+     char *dir;
+     int (*create)(const char *, void **);
+diff --git a/video/filter/vsr_proc.c b/video/filter/vsr_proc.c
+index 3014199952dd04ffffa808aaadd7e232c6442f5a..fa502d408cd0d8d2788f0cabc416b9da344a74e3 100644
+--- a/video/filter/vsr_proc.c
++++ b/video/filter/vsr_proc.c
+@@ -25,19 +25,18 @@ void vsr_runtime_unload(struct vsr_runtime *r)
+ static bool load_directory(struct vsr_runtime *r, struct mp_log *log,
+                            const char *dir, bool truehdr)
+ {
+-    // NVIDIA VFX 0.2.0.0: preload every dependency globally before consumers.
++    // Preload every dependency globally before consumers.
+     // Absolute paths avoid relying on the wheel-specific RPATH entries.
+-    const char *libs[] = {
+-        "libcudart-256e6409.so.12.9.79",
+-        "libnppc.so.12", "libnppial.so.12", "libnppicc.so.12", "libnppidei.so.12",
+-        "libnppif.so.12", "libnppig.so.12", "libnppim.so.12", "libnppist.so.12",
+-        "libnppitc.so.12", "libcudnn.so.9", "libNVCVImage.so",
+-        "libnvngxruntime.so", "libVideoFXLocal.so", "libVideoFX.so",
+-        truehdr ? "libnvidia-ngx-truehdr.so.1.2.3" : "libnvVFXVideoSuperRes.so",
+-        truehdr ? "libnvVFXTrueHDR.so" : "libnvidia-ngx-vsr.so.1.8.3",
++    const char *const vsr_libs[] = {
++        NVVFX_COMMON_LIBRARIES, NVVFX_VSR_LIBRARIES,
+     };
++    const char *const truehdr_libs[] = {
++        NVVFX_COMMON_LIBRARIES, NVVFX_TRUEHDR_LIBRARIES,
++    };
++    const char *const *libs = truehdr ? truehdr_libs : vsr_libs;
++    int num_libs = truehdr ? MP_ARRAY_SIZE(truehdr_libs) : MP_ARRAY_SIZE(vsr_libs);
+     void *image_lib = NULL, *vfx_lib = NULL;
+-    for (int i = 0; i < MP_ARRAY_SIZE(libs); i++) {
++    for (int i = 0; i < num_libs; i++) {
+         char *path = talloc_asprintf(NULL, "%s/%s", dir, libs[i]);
+         void *handle = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+         if (!handle) {
+diff --git a/video/filter/yuv_to_rgba.c b/video/filter/yuv_to_rgba.c
+index 6d80635147a85d0593df30dea538c2e06ff10b6a..522bdb22b4e7ffdfd1f51d64ebb509fce995126b 100644
+--- a/video/filter/yuv_to_rgba.c
++++ b/video/filter/yuv_to_rgba.c
+@@ -14,6 +14,7 @@
+ #include <stdio.h>
+ 
+ #include "common/msg.h"
++#include "nvvfx_sources.h"
+ 
+ static const char *kKernelSrc =
+ "extern \"C\" __global__ void yuv_to_rgba_u8(\n"
+@@ -106,7 +107,7 @@ bool yuv_to_rgba_init(struct yuv_to_rgba *c, CudaFunctions *cu,
+ {
+     // Its SONAME matches NVRTC's internal dlopen name, so preload by absolute
+     // path and keep it visible/alive until NVRTC has finished using it.
+-    const char *builtins_name = "libnvrtc-builtins.so.13.2";
++    const char *builtins_name = NVVFX_NVRTC_BUILTINS;
+     char *path = talloc_asprintf(NULL, "%s/%s", runtime_dir, builtins_name);
+     void *builtins = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
+     if (!builtins) {
+@@ -116,13 +117,13 @@ bool yuv_to_rgba_init(struct yuv_to_rgba *c, CudaFunctions *cu,
+         return false;
+     }
+     talloc_free(path);
+-    path = talloc_asprintf(NULL, "%s/libnvrtc.so.13", runtime_dir);
++    path = talloc_asprintf(NULL, "%s/%s", runtime_dir, NVVFX_NVRTC);
+     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
+     talloc_free(path);
+     if (!lib)
+-        lib = dlopen("libnvrtc.so.13", RTLD_NOW | RTLD_LOCAL);
++        lib = dlopen(NVVFX_NVRTC, RTLD_NOW | RTLD_LOCAL);
+     if (!lib) {
+-        mp_err(log, "VSR: NVRTC unavailable (libnvrtc.so.13): %s\n", dlerror());
++        mp_err(log, "VSR: NVRTC unavailable (%s): %s\n", NVVFX_NVRTC, dlerror());
+         dlclose(builtins);
+         return false;
+     }

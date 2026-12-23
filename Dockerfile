@@ -138,3 +138,20 @@ RUN git clone --depth 1 --branch "$FFMPEG_TAG" "$FFMPEG_REPOSITORY" /tmp/ffmpeg 
  && make install \
  && cd /src \
  && rm -rf /tmp/ffmpeg
+
+FROM toolchain AS mpv-source
+ARG MPV_REPOSITORY
+ARG MPV_TAG
+ARG MPV_COMMIT
+RUN git clone --depth 1 --branch "$MPV_TAG" "$MPV_REPOSITORY" /tmp/mpv \
+ && test "$(git -C /tmp/mpv rev-parse HEAD)" = "$MPV_COMMIT"
+
+COPY docker/apply-mpv-patches.sh /tmp/apply-mpv-patches.sh
+COPY patches/mpv/ /tmp/mpv-patches/
+RUN sh /tmp/apply-mpv-patches.sh /tmp/mpv /tmp/mpv-patches \
+ && git -C /tmp/mpv checkout-index --all --prefix=/opt/mpv/
+
+FROM builder AS mpv-builder
+COPY --from=mpv-source /opt/mpv/ /opt/mpv/
+COPY sources.json /opt/mpv/sources.json
+COPY docker/sources.py /opt/mpv/docker/sources.py

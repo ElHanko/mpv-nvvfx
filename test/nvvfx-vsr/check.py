@@ -67,7 +67,7 @@ class VsrChecks(unittest.TestCase):
                     self.assertNotIn("CUDA", result.stdout)
 
     def test_quality_mapping(self):
-        source = (ROOT / "video/filter/vf_vsr.c").read_text()
+        source = (BINARY.parent / "test-inputs/vf_vsr.c").read_text()
         option = re.search(r'OPT_CHOICE\(quality,(.*?)\)\}', source, re.S)
         self.assertIsNotNone(option)
         mapping = {name: int(level) for name, level in

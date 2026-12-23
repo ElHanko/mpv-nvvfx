@@ -1,6 +1,4 @@
-/subprojects/*
-!/subprojects/packagefiles
-!/subprojects/*.wrap
 /local/
 /build/
 /output/
+__pycache__/

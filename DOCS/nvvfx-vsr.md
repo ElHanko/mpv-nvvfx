@@ -1,17 +1,16 @@
 # Fixed-scale NvVFX VSR MVP
 
-The `vsr` user filter targets upstream mpv v0.42.0 on Linux, with CUDA
-NVDEC input and the existing gpu-next CUDA/Vulkan interop output. mpv remains
-the player. No NVIDIA runtime or model files are distributed with this code.
+The `vsr` and `truehdr` user filters are built into the pinned upstream mpv
+on Linux using the [mpv patch series](../patches/mpv/series). The GPU path is
+CUDA NVDEC input with gpu-next CUDA/Vulkan interop. No NVIDIA runtime or model
+files are distributed with this code.
 
 ## Fresh clone / reproducible setup
 
-Docker, Git and Python 3 are required. Clone the public mpv-nvvfx fork (replace the URL
-placeholder with its repository URL), then prepare the pinned runtime locally:
+From a checkout of the standalone build-system branch, use Docker, Git and
+Python 3 to prepare the pinned runtime locally and build mpv:
 
 ```sh
-git clone <public-mpv-nvvfx-fork-url> mpv-nvvfx
-cd mpv-nvvfx
 ./prepare.sh
 ./build.sh
 ```
@@ -56,26 +55,27 @@ MPV_NVVFX_LIBDIR="$PWD/local/nvvfx/lib" \
 
 ## Build and use
 
-Build through the Debian Forky / CUDA Docker environment:
+For ordinary playback without NvVFX, only the build is needed:
 
 ```sh
-cd mpv-nvvfx
 ./build.sh
 ```
 
-The Docker stages build the pinned upstream FFmpeg, libplacebo and
-nv-codec-headers from [sources.json](../sources.json). Docker reuses successful
-stages when their inputs are unchanged. To update a source, change the tag and
-its expected commit together in the manifest. After changing CUDA or the wheel
-entry, rerun `./prepare.sh` before using VSR or TrueHDR.
+The [source manifest](../sources.json) pins mpv, FFmpeg, libplacebo and
+nv-codec-headers. Docker verifies the mpv tag against its expected commit,
+applies `patches/mpv/series` in order and exports the patched source for Meson.
+The source checkout and patches are cached separately from the media library
+builds. To update a source, change the tag and commit together in the manifest
+and check that the mpv patch series still applies. After changing CUDA or the
+wheel entry, rerun `./prepare.sh` before using VSR or TrueHDR.
 
 The regular build puts private FFmpeg and libplacebo libraries in `build/lib/`.
 Keep that directory next to `build/mpv` if you move the executable. Relative
 ELF RUNPATHs select those libraries without `LD_LIBRARY_PATH`. The output still
 requires compatible system libraries and the host's NVIDIA driver for GPU use.
 
-The Docker configuration explicitly enables `-Dnvvfx-vsr=enabled`. The Meson
-feature defaults to disabled for upstream builds; enabled/auto require GPL,
+The Docker configuration explicitly enables `-Dnvvfx-vsr=enabled`. In the
+patched source, the Meson feature defaults to disabled; enabled/auto require GPL,
 Linux, CUDA interop, dlopen and the CUDA toolkit's NVRTC development files.
 Meson discovers CUDA rather than using the reference's `/opt/cuda` paths.
 Only toolkit include/compile flags are propagated: CUDA, NVRTC, NvVFX and
@@ -244,6 +244,9 @@ context changes can rebuild it. Cleanup waits for the filter's stream.
 
 ## Provenance and license
 
+The project changes are kept in [patches/mpv/](../patches/mpv/): the filter
+integration, followed by the manifest-driven runtime loading changes.
+
 The original VSR port derives six files in `video/filter/` from the
 corresponding files in `src/mpv/video/filter/` of `zhangmq/vsr-player` at
 `f7941984e29c687bf2e318646728f06ee5e5cd0a`. The files were read from
@@ -278,6 +281,11 @@ random-data warmup or retirement queues. The NVIDIA VFX loader has
 no TensorRT dependencies.
 
 ## Verification (2026-10-03, initial MVP before runtime provisioning)
+
+These historical results predate the standalone build-system layout. For the
+current build, run `python3 test/nvvfx-vsr/check.py video.mp4` after
+`./build.sh`; it checks startup, filter registration and options, normal
+software playback, the expected behavior with no runtime, and ELF dependencies.
 
 - `./build.sh`: successful, including the container's final `build/mpv --version`.
   The final build has no compiler warnings/errors. Dockerfile, build.sh,
