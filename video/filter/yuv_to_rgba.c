@@ -14,6 +14,7 @@
 #include <stdio.h>
 
 #include "common/msg.h"
+#include "nvvfx_sources.h"
 
 static const char *kKernelSrc =
 "extern \"C\" __global__ void yuv_to_rgba_u8(\n"
@@ -106,7 +107,7 @@ bool yuv_to_rgba_init(struct yuv_to_rgba *c, CudaFunctions *cu,
 {
     // Its SONAME matches NVRTC's internal dlopen name, so preload by absolute
     // path and keep it visible/alive until NVRTC has finished using it.
-    const char *builtins_name = "libnvrtc-builtins.so.13.2";
+    const char *builtins_name = NVVFX_NVRTC_BUILTINS;
     char *path = talloc_asprintf(NULL, "%s/%s", runtime_dir, builtins_name);
     void *builtins = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
     if (!builtins) {
@@ -116,13 +117,13 @@ bool yuv_to_rgba_init(struct yuv_to_rgba *c, CudaFunctions *cu,
         return false;
     }
     talloc_free(path);
-    path = talloc_asprintf(NULL, "%s/libnvrtc.so.13", runtime_dir);
+    path = talloc_asprintf(NULL, "%s/%s", runtime_dir, NVVFX_NVRTC);
     void *lib = dlopen(path, RTLD_NOW | RTLD_LOCAL);
     talloc_free(path);
     if (!lib)
-        lib = dlopen("libnvrtc.so.13", RTLD_NOW | RTLD_LOCAL);
+        lib = dlopen(NVVFX_NVRTC, RTLD_NOW | RTLD_LOCAL);
     if (!lib) {
-        mp_err(log, "VSR: NVRTC unavailable (libnvrtc.so.13): %s\n", dlerror());
+        mp_err(log, "VSR: NVRTC unavailable (%s): %s\n", NVVFX_NVRTC, dlerror());
         dlclose(builtins);
         return false;
     }

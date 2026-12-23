@@ -1,0 +1,57 @@
+{
+  "base_image": "debian:forky-slim",
+  "platform": "linux/amd64",
+  "cuda": {
+    "version": "13.2",
+    "apt_repository": "https://developer.download.nvidia.com/compute/cuda/repos/debian13/x86_64",
+    "keyring_version": "1.1-1",
+    "nvrtc": "libnvrtc.so.13",
+    "nvrtc_builtins": "libnvrtc-builtins.so.13.2"
+  },
+  "ffmpeg": {
+    "repository": "https://github.com/FFmpeg/FFmpeg.git",
+    "tag": "n9.1",
+    "commit": "74e4393595cf2b5857f0da925c4e0dd74ea306e5"
+  },
+  "libplacebo": {
+    "repository": "https://github.com/haasn/libplacebo.git",
+    "tag": "v7.387.0",
+    "commit": "275f7dea27924cdd34ab2e6c20e448b6bc4fab65"
+  },
+  "nv_codec_headers": {
+    "repository": "https://github.com/FFmpeg/nv-codec-headers.git",
+    "tag": "n12.1.14.0",
+    "commit": "1889e62e2d35ff7aa9baca2bceb14f053785e6f1"
+  },
+  "nvidia_vfx": {
+    "version": "0.2.1.0",
+    "index": "https://pypi.nvidia.com/nvidia-vfx/",
+    "wheel": "nvidia_vfx-0.2.1.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl",
+    "sha256": "ade6f9191d43cf9d94d9e950cc11e38c3a790788f85b4565df8ceb578baf37e8",
+    "common": [
+      "nvidia_vfx.libs/libcudart-256e6409.so.12.9.79",
+      "nvvfx/libs/libnppc.so.12",
+      "nvvfx/libs/libnppial.so.12",
+      "nvvfx/libs/libnppicc.so.12",
+      "nvvfx/libs/libnppidei.so.12",
+      "nvvfx/libs/libnppif.so.12",
+      "nvvfx/libs/libnppig.so.12",
+      "nvvfx/libs/libnppim.so.12",
+      "nvvfx/libs/libnppist.so.12",
+      "nvvfx/libs/libnppitc.so.12",
+      "nvvfx/libs/libcudnn.so.9",
+      "nvvfx/libs/libNVCVImage.so",
+      "nvvfx/libs/libnvngxruntime.so",
+      "nvvfx/libs/libVideoFXLocal.so",
+      "nvvfx/libs/libVideoFX.so"
+    ],
+    "vsr": [
+      "nvvfx/libs/libnvVFXVideoSuperRes.so",
+      "nvvfx/libs/libnvidia-ngx-vsr.so.1.8.3"
+    ],
+    "truehdr": [
+      "nvvfx/libs/libnvidia-ngx-truehdr.so.1.2.3",
+      "nvvfx/libs/libnvVFXTrueHDR.so"
+    ]
+  }
+}

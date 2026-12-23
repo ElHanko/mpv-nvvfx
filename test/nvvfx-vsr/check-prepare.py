@@ -1,12 +1,14 @@
 #!/usr/bin/env python3
 """Offline regression tests for prepare.sh; no downloads or Docker required."""
 import contextlib
+from copy import deepcopy
 import hashlib
+import importlib.util
 import io
+import json
 import os
 from pathlib import Path
 import subprocess
-import sys
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -14,27 +16,23 @@ from zipfile import ZipFile
 
 ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = (ROOT / 'prepare.sh').read_text()
-PYTHON = compile(SCRIPT.split("<<'PY'\n", 1)[1].split('\nPY\n', 1)[0],
-                 'prepare.sh (container Python)', 'exec')
-WHEEL = 'nvidia_vfx-0.2.1.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl'
-LIBRARIES = [
-    'libcudart-256e6409.so.12.9.79',
-    'libnppc.so.12', 'libnppial.so.12', 'libnppicc.so.12', 'libnppidei.so.12',
-    'libnppif.so.12', 'libnppig.so.12', 'libnppim.so.12', 'libnppist.so.12',
-    'libnppitc.so.12', 'libcudnn.so.9', 'libNVCVImage.so', 'libnvngxruntime.so',
-    'libVideoFXLocal.so', 'libVideoFX.so', 'libnvVFXVideoSuperRes.so',
-    'libnvidia-ngx-vsr.so.1.8.3',
-    'libnvidia-ngx-truehdr.so.1.2.3', 'libnvVFXTrueHDR.so',
-]
+SOURCES = json.loads((ROOT / 'sources.json').read_text())
+VFX = SOURCES['nvidia_vfx']
+WHEEL = VFX['wheel']
+MEMBERS = VFX['common'] + VFX['vsr'] + VFX['truehdr']
+NVRTC = (SOURCES['cuda']['nvrtc'], SOURCES['cuda']['nvrtc_builtins'])
+SPEC = importlib.util.spec_from_file_location('prepare_runtime', ROOT / 'docker/prepare-runtime.py')
+PREPARER = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(PREPARER)
 
 
 def make_wheel(missing=None):
     buffer = io.BytesIO()
     with ZipFile(buffer, 'w') as archive:
-        for name in LIBRARIES:
+        for member in MEMBERS:
+            name = Path(member).name
             if name != missing:
-                directory = 'nvidia_vfx.libs/' if name.startswith('libcudart-') else 'nvvfx/libs/'
-                archive.writestr(directory + name, b'fixture library ' + name.encode())
+                archive.writestr(member, b'fixture library ' + name.encode())
         archive.writestr('nvvfx/libs/libnvVFXVideoFrameGeneration.so', b'excluded')
         archive.writestr('nvvfx/libs/libnvinfer.so', b'excluded')
     return buffer.getvalue()
@@ -48,31 +46,35 @@ class PreparationTests(unittest.TestCase):
         self.runtime = Path(self.temporary.name)
         (self.runtime / 'downloads').mkdir()
         (self.runtime / 'nvvfx/lib').mkdir(parents=True)
+        self.cuda_libdir = self.runtime / 'cuda'
+        self.cuda_libdir.mkdir()
+        for name in NVRTC:
+            (self.cuda_libdir / name).write_bytes(b'fixture NVRTC')
         self.wheel = self.runtime / 'downloads' / WHEEL
         self.data = make_wheel()
 
     def run_python(self, download=None):
         wheel_url = 'https://pypi.nvidia.com/packages/' + WHEEL
-        older_wheel = WHEEL.replace('0.2.1.0', '0.2.0.0')
-        index = (f'<a href="{older_wheel}">previous version</a>'
+        index = ('<a href="other-wheel.whl">other version</a>'
                  f'<a href="{wheel_url}#sha256=ignored">pinned</a>').encode()
 
         def urlopen(url, timeout):
-            if url == 'https://pypi.nvidia.com/nvidia-vfx/':
+            if url == VFX['index']:
                 return io.BytesIO(index)
             self.assertEqual(url, wheel_url + '#sha256=ignored')
             return io.BytesIO(download if download is not None else self.data)
 
-        def runtime_path(path):
-            return self.runtime / str(path).removeprefix('/runtime/')
+        def readelf(args, *, text):
+            self.assertEqual(args[:2], ['readelf', '-d'])
+            self.assertIn(args[2].name, NVRTC)
+            return f'(SONAME) Library soname: [{args[2].name}]'
 
-        # The fixture's hash replaces the production hash only in argv.
-        # Production code still computes and compares the real SHA256.
-        argv = ['-', WHEEL, hashlib.sha256(self.data).hexdigest(), *LIBRARIES]
-        with patch('pathlib.Path', side_effect=runtime_path), \
-                patch('urllib.request.urlopen', side_effect=urlopen) as request, \
-                patch.object(sys, 'argv', argv), contextlib.redirect_stdout(io.StringIO()):
-            exec(PYTHON, {})
+        sources = deepcopy(SOURCES)
+        sources['nvidia_vfx']['sha256'] = hashlib.sha256(self.data).hexdigest()
+        with patch.object(PREPARER, 'urlopen', side_effect=urlopen) as request, \
+                patch.object(PREPARER.subprocess, 'check_output', side_effect=readelf), \
+                contextlib.redirect_stdout(io.StringIO()):
+            PREPARER.prepare_runtime(sources, self.runtime, self.cuda_libdir)
         return request
 
     def test_exact_download_allowlist_and_repeat_without_network(self):
@@ -80,7 +82,8 @@ class PreparationTests(unittest.TestCase):
         self.assertEqual(request.call_count, 2)
         self.assertEqual(self.wheel.read_bytes(), self.data)
         libdir = self.runtime / 'nvvfx/lib'
-        self.assertEqual({p.name for p in libdir.iterdir()}, set(LIBRARIES))
+        self.assertEqual({p.name for p in libdir.iterdir()},
+                         {Path(member).name for member in MEMBERS} | set(NVRTC))
         before = {p.name: p.read_bytes() for p in libdir.iterdir()}
         self.assertEqual(self.run_python().call_count, 0)
         self.assertEqual({p.name: p.read_bytes() for p in libdir.iterdir()}, before)

@@ -25,19 +25,18 @@ void vsr_runtime_unload(struct vsr_runtime *r)
 static bool load_directory(struct vsr_runtime *r, struct mp_log *log,
                            const char *dir, bool truehdr)
 {
-    // NVIDIA VFX 0.2.1.0: preload every dependency globally before consumers.
+    // Preload every dependency globally before consumers.
     // Absolute paths avoid relying on the wheel-specific RPATH entries.
-    const char *libs[] = {
-        "libcudart-256e6409.so.12.9.79",
-        "libnppc.so.12", "libnppial.so.12", "libnppicc.so.12", "libnppidei.so.12",
-        "libnppif.so.12", "libnppig.so.12", "libnppim.so.12", "libnppist.so.12",
-        "libnppitc.so.12", "libcudnn.so.9", "libNVCVImage.so",
-        "libnvngxruntime.so", "libVideoFXLocal.so", "libVideoFX.so",
-        truehdr ? "libnvidia-ngx-truehdr.so.1.2.3" : "libnvVFXVideoSuperRes.so",
-        truehdr ? "libnvVFXTrueHDR.so" : "libnvidia-ngx-vsr.so.1.8.3",
+    const char *const vsr_libs[] = {
+        NVVFX_COMMON_LIBRARIES, NVVFX_VSR_LIBRARIES,
     };
+    const char *const truehdr_libs[] = {
+        NVVFX_COMMON_LIBRARIES, NVVFX_TRUEHDR_LIBRARIES,
+    };
+    const char *const *libs = truehdr ? truehdr_libs : vsr_libs;
+    int num_libs = truehdr ? MP_ARRAY_SIZE(truehdr_libs) : MP_ARRAY_SIZE(vsr_libs);
     void *image_lib = NULL, *vfx_lib = NULL;
-    for (int i = 0; i < MP_ARRAY_SIZE(libs); i++) {
+    for (int i = 0; i < num_libs; i++) {
         char *path = talloc_asprintf(NULL, "%s/%s", dir, libs[i]);
         void *handle = dlopen(path, RTLD_NOW | RTLD_GLOBAL);
         if (!handle) {

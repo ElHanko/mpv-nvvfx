@@ -2,14 +2,8 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
-IMAGE="mpv-nvvfx-build:forky-cuda13.2"
-
 echo '=== Build Docker image ==='
-
-docker build \
-  -t "$IMAGE" \
-  -f "$ROOT/Dockerfile" \
-  "$ROOT"
+IMAGE="$(python3 "$ROOT/docker/sources.py" image builder)"
 
 echo
 echo '=== Build mpv inside Docker ==='

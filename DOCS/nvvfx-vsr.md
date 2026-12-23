@@ -6,7 +6,7 @@ the player. No NVIDIA runtime or model files are distributed with this code.
 
 ## Fresh clone / reproducible setup
 
-Docker and Git are required. Clone the public mpv-nvvfx fork (replace the URL
+Docker, Git and Python 3 are required. Clone the public mpv-nvvfx fork (replace the URL
 placeholder with its repository URL), then prepare the pinned runtime locally:
 
 ```sh
@@ -16,22 +16,19 @@ cd mpv-nvvfx
 ./build.sh
 ```
 
-The NVIDIA runtime is not redistributed in this repository. `prepare.sh`
-downloads only NVIDIA VFX **0.2.1.0** from `https://pypi.nvidia.com`, without
-installing the wheel or its dependencies. The exact wheel is
-`nvidia_vfx-0.2.1.0-cp312-abi3-manylinux_2_27_x86_64.manylinux_2_28_x86_64.whl`;
-its SHA256 must match
-`ade6f9191d43cf9d94d9e950cc11e38c3a790788f85b4565df8ceb578baf37e8`.
-A cached wheel is verified and reused; a checksum mismatch aborts preparation.
+The NVIDIA runtime is not redistributed in this repository. [sources.json](../sources.json)
+pins the wheel, its NVIDIA index and SHA256, the library allowlist, and the
+matching CUDA/NVRTC release. The wheel is not installed. A cached wheel is
+verified and reused; a checksum mismatch aborts preparation.
 The wheel extraction is limited to the shared and effect-specific libraries
 for VSR and TrueHDR listed under [Runtime loading](#runtime-loading).
 
-Download and extraction use disposable containers running the same
-`mpv-nvvfx-build:forky-cuda13.2` image as `build.sh`; `prepare.sh` builds that
-image from the Dockerfile if it is missing. CUDA/NVRTC 13.2 is copied locally
-from this image, with symlinks dereferenced. Both NVRTC SONAMEs and all required
-runtime files are checked. No CUDA toolkit or other packages are installed on
-the host, and host pip/unzip/readelf are not required.
+Download and extraction run in a disposable container from the Dockerfile's
+`toolchain` target, without building FFmpeg or libplacebo. The NVRTC pair is
+copied locally from that toolkit, with symlinks dereferenced. Both NVRTC
+SONAMEs and all required runtime files are checked. No CUDA toolkit or other
+packages are installed on the host, and host pip/unzip/readelf are not required
+for preparation.
 
 `local/`, `build/` and `output/` are Git-ignored and excluded from the Docker
 build context. Preparation refuses to write runtime files unless `local/` is
@@ -59,16 +56,23 @@ MPV_NVVFX_LIBDIR="$PWD/local/nvvfx/lib" \
 
 ## Build and use
 
-Build through the Debian Forky / CUDA 13.2 Docker environment:
+Build through the Debian Forky / CUDA Docker environment:
 
 ```sh
 cd mpv-nvvfx
 ./build.sh
 ```
 
-mpv v0.42.0 requires libplacebo 7.387.0 or newer. Forky's `libplacebo-dev`
-provides the build dependency and pulls in `libplacebo387` (`libplacebo.so.387`).
-The host also needs the matching runtime library to run the Docker-built binary.
+The Docker stages build the pinned upstream FFmpeg, libplacebo and
+nv-codec-headers from [sources.json](../sources.json). Docker reuses successful
+stages when their inputs are unchanged. To update a source, change the tag and
+its expected commit together in the manifest. After changing CUDA or the wheel
+entry, rerun `./prepare.sh` before using VSR or TrueHDR.
+
+The regular build puts private FFmpeg and libplacebo libraries in `build/lib/`.
+Keep that directory next to `build/mpv` if you move the executable. Relative
+ELF RUNPATHs select those libraries without `LD_LIBRARY_PATH`. The output still
+requires compatible system libraries and the host's NVIDIA driver for GPU use.
 
 The Docker configuration explicitly enables `-Dnvvfx-vsr=enabled`. The Meson
 feature defaults to disabled for upstream builds; enabled/auto require GPL,

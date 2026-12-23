@@ -10,6 +10,7 @@
 
 #include <stdbool.h>
 #include "cuda_shared.h"
+#include "nvvfx_sources.h"
 
 // C ABI declarations derived from the reference, without SDK binaries/headers.
 typedef struct NvCVImage {
@@ -25,7 +26,7 @@ typedef struct NvCVImage {
 } NvCVImage;
 
 struct vsr_runtime {
-    void *libs[20];
+    void *libs[NVVFX_LIBRARY_CAPACITY];
     int num_libs;
     char *dir;
     int (*create)(const char *, void **);
